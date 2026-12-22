@@ -296,6 +296,7 @@ where
         let mut directives_stack = Vec::new();
         let mut linear_pos_end = cursor.linear_pos();
         let mut end_position = None;
+        let mut completion_value = false;
 
         loop {
             let peek_token = cursor.peek(0, interner)?;
@@ -325,6 +326,23 @@ where
                         statement.as_ref()
                     {
                         if let Some(string) = lit.as_string() {
+                            if self.allow_return.0
+                                && items.is_empty()
+                                && !completion_value
+                                && directives_stack
+                                    .last()
+                                    .is_some_and(|(_, escape)| *escape == EscapeSequence::empty())
+                                && cursor
+                                    .completion_value_directive()
+                                    .is_some_and(|directive| {
+                                        interner.resolve_expect(string).utf8() == Some(directive)
+                                    })
+                            {
+                                completion_value = true;
+                                directives_stack.pop();
+                                continue;
+                            }
+
                             if strict {
                                 // TODO: should store directives in some place
                             } else if interner.resolve_expect(string).join(
@@ -375,7 +393,8 @@ where
         cursor.set_strict(global_strict);
 
         Ok((
-            ast::StatementList::new(items, linear_pos_end, strict),
+            ast::StatementList::new(items, linear_pos_end, strict)
+                .with_completion_value(completion_value),
             end_position,
         ))
     }

@@ -95,6 +95,9 @@ impl Script {
         if context.is_strict() {
             parser.set_strict();
         }
+        if let Some(directive) = context.completion_value_directive() {
+            parser.set_completion_value_directive(directive);
+        }
         let scope = context.realm().scope().clone();
         let (mut code, source) = parser.parse_script_with_source(&scope, context.interner_mut())?;
         if !context.optimizer_options().is_empty() {

@@ -99,6 +99,9 @@ pub struct Context {
     /// Execute in strict mode,
     strict: bool,
 
+    /// The directive by which the host asks for a function's completion value.
+    completion_value_directive: Option<Box<str>>,
+
     /// Number of instructions remaining before a forced exit
     #[cfg(feature = "fuzz")]
     pub(crate) instructions_remaining: usize,
@@ -486,6 +489,26 @@ impl Context {
     #[inline]
     pub fn strict(&mut self, strict: bool) {
         self.strict = strict;
+    }
+
+    /// Sets the directive by which the host asks for a function's completion value, in the scripts parsed from now on
+    /// ([`Script::parse`][crate::Script::parse]), and in no text that a script evaluates itself.
+    ///
+    /// A host that is given a program and wants its value can run it as a script, whose `var`s are the global object's and
+    /// which can't `return`. Written as a function's body behind this directive, it does both, and is worth what it returns
+    /// or else what its statements are worth. It holds for a function expression, a declaration, an arrow and a method: an
+    /// `async` one resolves with the value, a generator ends with it. It doesn't for an async generator and for the
+    /// constructor of a class. Under `new` the value counts as a returned one does. In a function declaration, as in a script,
+    /// the optimizer may drop a statement that does nothing and with it that it is worth `undefined` (`5; if (false) 1`).
+    ///
+    /// See [`Parser::set_completion_value_directive`][boa_parser::Parser::set_completion_value_directive].
+    pub fn set_completion_value_directive(&mut self, directive: impl Into<Box<str>>) {
+        self.completion_value_directive = Some(directive.into());
+    }
+
+    /// Gets the directive by which the host asks for a function's completion value.
+    pub(crate) fn completion_value_directive(&self) -> Option<&str> {
+        self.completion_value_directive.as_deref()
     }
 
     /// Enqueues a [`Job`] on the [`JobExecutor`].
@@ -1228,6 +1251,7 @@ impl ContextBuilder {
             interner: self.interner.unwrap_or_default(),
             vm,
             strict: false,
+            completion_value_directive: None,
             #[cfg(feature = "temporal")]
             timezone_provider: if let Some(provider) = self.timezone_provider {
                 provider

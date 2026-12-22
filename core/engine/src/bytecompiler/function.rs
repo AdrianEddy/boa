@@ -219,7 +219,12 @@ impl FunctionCompiler {
 
         {
             let mut compiler = compiler.position_guard(body);
-            compiler.compile_statement_list(body.statement_list(), false);
+            // The value of an async generator would have to be awaited, as a returned one is.
+            if body.statement_list().completion_value() && !(self.generator && self.r#async) {
+                compiler.compile_completion_value(body.statements());
+            } else {
+                compiler.compile_statement_list(body.statement_list(), false);
+            }
         }
 
         compiler.params = parameters.clone();

@@ -37,6 +37,9 @@ pub(super) struct Cursor<R> {
 
     /// Tracks the number of tagged templates that are currently being parsed.
     tagged_templates_count: u32,
+
+    /// The directive by which the host asks for a function's completion value.
+    completion_value_directive: Option<Box<str>>,
 }
 
 impl<R> Cursor<R>
@@ -51,6 +54,7 @@ where
             json_parse: false,
             identifier: 0,
             tagged_templates_count: 0,
+            completion_value_directive: None,
         }
     }
 
@@ -161,6 +165,16 @@ where
     #[inline]
     pub(super) fn set_identifier(&mut self, identifier: u32) {
         self.identifier = identifier;
+    }
+
+    /// Set the directive by which the host asks for a function's completion value.
+    pub(super) fn set_completion_value_directive(&mut self, directive: Box<str>) {
+        self.completion_value_directive = (&*directive != "use strict").then_some(directive);
+    }
+
+    /// Get the directive by which the host asks for a function's completion value.
+    pub(super) fn completion_value_directive(&self) -> Option<&str> {
+        self.completion_value_directive.as_deref()
     }
 
     /// Get the identifier for a tagged template.

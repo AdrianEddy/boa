@@ -101,11 +101,15 @@ pub struct StatementList {
     pub(crate) statements: Box<[StatementListItem]>,
     linear_pos_end: LinearPosition,
     strict: bool,
+    #[cfg_attr(feature = "serde", serde(default))]
+    completion_value: bool,
 }
 
 impl PartialEq for StatementList {
     fn eq(&self, other: &Self) -> bool {
-        self.statements == other.statements && self.strict == other.strict
+        self.statements == other.statements
+            && self.strict == other.strict
+            && self.completion_value == other.completion_value
     }
 }
 
@@ -120,7 +124,23 @@ impl StatementList {
             statements: statements.into(),
             linear_pos_end,
             strict,
+            completion_value: false,
         }
+    }
+
+    /// Sets whether a function with this body answers its completion value.
+    #[must_use]
+    pub fn with_completion_value(mut self, completion_value: bool) -> Self {
+        self.completion_value = completion_value;
+        self
+    }
+
+    /// Does a function with this body answer the completion value of the statements, where it doesn't `return`? The host
+    /// says so by a directive of its own (`Parser::set_completion_value_directive`), which is none of the statements.
+    #[inline]
+    #[must_use]
+    pub const fn completion_value(&self) -> bool {
+        self.completion_value
     }
 
     /// Gets the list of statements.
@@ -152,6 +172,7 @@ impl From<(Box<[StatementListItem]>, LinearPosition)> for StatementList {
             statements: value.0,
             linear_pos_end: value.1,
             strict: false,
+            completion_value: false,
         }
     }
 }
@@ -163,6 +184,7 @@ impl From<(Vec<StatementListItem>, LinearPosition)> for StatementList {
             statements: value.0.into(),
             linear_pos_end: value.1,
             strict: false,
+            completion_value: false,
         }
     }
 }
@@ -218,6 +240,7 @@ impl<'a> arbitrary::Arbitrary<'a> for StatementList {
             statements: u.arbitrary()?,
             linear_pos_end: LinearPosition::default(),
             strict: false, // disable strictness; this is *not* in source data
+            completion_value: false,
         })
     }
 }

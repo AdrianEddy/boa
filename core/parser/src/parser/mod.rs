@@ -291,6 +291,24 @@ impl<R> Parser<'_, R> {
     {
         self.cursor.set_identifier(identifier);
     }
+
+    /// Set the directive by which the host asks for a function's completion value: a function whose body begins with it
+    /// answers, where it ends without a `return`, the completion value of the statements after it, as a script does.
+    ///
+    /// `ECMAScript` leaves the meaning of every directive but `use strict` to the implementation, and `use strict` keeps its
+    /// own. There is none unless the host sets one; it should be a text that no author writes. It is the string literal
+    /// alone, without an escape, and the body's first statement. At the start of a script it is the statement it always was.
+    ///
+    /// More information:
+    ///  - [ECMAScript reference][spec]
+    ///
+    /// [spec]: https://tc39.es/ecma262/#sec-directive-prologues-and-the-use-strict-directive
+    pub fn set_completion_value_directive(&mut self, directive: impl Into<Box<str>>)
+    where
+        R: ReadChar,
+    {
+        self.cursor.set_completion_value_directive(directive.into());
+    }
 }
 
 /// Parses a full script.
