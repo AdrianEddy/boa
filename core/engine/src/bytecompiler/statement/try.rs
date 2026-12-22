@@ -81,6 +81,10 @@ impl ByteCompiler<'_> {
 
                 let no_throw = self.jump();
                 self.patch_handler(catch_handler);
+
+                // What the `catch` block throws waits in a register: the `finally` block, or a function that it calls, may
+                // throw and catch an error of its own meanwhile.
+                let returned = self.take_exception(&error);
                 self.bytecode.emit_store_true(finally_re_throw.variable());
 
                 self.patch_jump(no_throw);
@@ -92,9 +96,8 @@ impl ByteCompiler<'_> {
                     .expect("there should be a try block")
                     .flags |= JumpControlInfoFlags::IN_FINALLY;
                 self.compile_finally_stmt(f);
-                self.register_allocator.dealloc(error);
                 let do_not_throw_exit = self.jump_if_false(&finally_re_throw);
-                self.bytecode.emit_re_throw();
+                self.throw_taken_exception(error, returned);
                 self.patch_jump(do_not_throw_exit);
                 self.pop_try_with_finally_control_info(finally_start);
                 self.register_allocator.dealloc(finally_re_throw);
@@ -103,26 +106,12 @@ impl ByteCompiler<'_> {
             TryVariant::Finally((f, finally_re_throw, finally_jump_index))
                 if self.is_generator() =>
             {
-                let catch_handler = self.push_handler();
                 let error = self.register_allocator.alloc();
-                self.bytecode.emit_exception(error.variable());
-                // Is this a generator `return()` empty exception?
-                //
-                // This is false because when the `Exception` opcode is executed,
-                // it rethrows the empty exception, so if we reached this section,
-                // that means it's not an `return()` generator exception.
-                let re_throw_generator = self.register_allocator.alloc();
-                self.bytecode
-                    .emit_store_false(re_throw_generator.variable());
+                let returned = self.take_exception(&error);
 
                 // Should we rethrow the exception?
                 self.bytecode.emit_store_true(finally_re_throw.variable());
 
-                let no_throw = self.jump();
-                self.patch_handler(catch_handler);
-                self.bytecode.emit_store_true(re_throw_generator.variable());
-
-                self.patch_jump(no_throw);
                 self.patch_jump(finally);
 
                 let finally_start = self.next_opcode_location();
@@ -132,13 +121,8 @@ impl ByteCompiler<'_> {
                     .flags |= JumpControlInfoFlags::IN_FINALLY;
                 self.compile_finally_stmt(f);
                 let do_not_throw_exit = self.jump_if_false(&finally_re_throw);
-                let is_generator_exit = self.jump_if_true(&re_throw_generator);
-                self.bytecode.emit_throw(error.variable());
-                self.register_allocator.dealloc(error);
-                self.patch_jump(is_generator_exit);
-                self.bytecode.emit_re_throw();
+                self.throw_taken_exception(error, returned);
                 self.patch_jump(do_not_throw_exit);
-                self.register_allocator.dealloc(re_throw_generator);
                 self.pop_try_with_finally_control_info(finally_start);
                 self.register_allocator.dealloc(finally_re_throw);
                 self.register_allocator.dealloc(finally_jump_index);
@@ -170,6 +154,42 @@ impl ByteCompiler<'_> {
                 self.register_allocator.dealloc(finally_jump_index);
             }
         }
+    }
+
+    /// Takes the exception that led here into `error`.
+    ///
+    /// A generator can also be here because its `return()` was called, which has no exception: the register returned
+    /// tells.
+    fn take_exception(&mut self, error: &Register) -> Option<Register> {
+        if !self.is_generator() {
+            self.bytecode.emit_exception(error.variable());
+            return None;
+        }
+
+        // Without an exception the `Exception` opcode goes on to the next handler, this one.
+        let returned = self.register_allocator.alloc();
+        let no_exception = self.push_handler();
+        self.bytecode.emit_exception(error.variable());
+        self.bytecode.emit_store_false(returned.variable());
+        let taken = self.jump();
+        self.patch_handler(no_exception);
+        self.bytecode.emit_store_true(returned.variable());
+        self.patch_jump(taken);
+        Some(returned)
+    }
+
+    /// Throws the exception that [`Self::take_exception`] took, or goes on with the generator's `return()`.
+    fn throw_taken_exception(&mut self, error: Register, returned: Option<Register>) {
+        if let Some(returned) = returned {
+            let goes_on = self.jump_if_true(&returned);
+            self.bytecode.emit_throw(error.variable());
+            self.patch_jump(goes_on);
+            self.bytecode.emit_re_throw();
+            self.register_allocator.dealloc(returned);
+        } else {
+            self.bytecode.emit_throw(error.variable());
+        }
+        self.register_allocator.dealloc(error);
     }
 
     pub(crate) fn compile_catch_stmt(&mut self, catch: &Catch, error: &Register) {
