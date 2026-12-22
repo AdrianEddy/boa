@@ -651,6 +651,11 @@ impl Vm {
 
         let catch_address = handler.handler();
         let environment_sp = frame.env_fp + handler.environment_count;
+        let iterator_count = handler.iterator_count as usize;
+
+        // An iterator that was opened after the handler began belongs to the code that is left, as the one of a `for`-`in`
+        // loop, which nothing closes. The handler's own loop goes on with the iterator below it.
+        frame.iterators.truncate(iterator_count);
 
         // Go to handler location.
         frame.pc = u32::from(catch_address);

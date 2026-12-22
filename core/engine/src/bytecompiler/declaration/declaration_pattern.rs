@@ -238,6 +238,7 @@ impl ByteCompiler<'_> {
                 self.bytecode
                     .emit_value_not_null_or_undefined(object.variable());
                 self.bytecode.emit_get_iterator(object.variable());
+                self.current_open_iterators_count += 1;
 
                 let handler_index = self.push_handler();
                 for element in pattern.bindings() {
@@ -267,6 +268,7 @@ impl ByteCompiler<'_> {
 
                 self.patch_jump(no_exception_thrown);
 
+                self.current_open_iterators_count -= 1;
                 self.iterator_close(false);
             }
         }

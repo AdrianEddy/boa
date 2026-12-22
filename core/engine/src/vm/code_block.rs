@@ -76,12 +76,15 @@ unsafe impl Trace for CodeBlockFlags {
 /// the [`CodeBlock::find_handler()`] method.
 ///
 /// If any exception happens and gets caught by this handler, the `pc` will be set to `end` of the
-/// [`Handler`] and remove any environments or stack values that where pushed after the handler.
+/// [`Handler`] and remove any environments and open iterators that were pushed after the handler.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Handler {
     pub(crate) start: Address,
     pub(crate) end: Address,
     pub(crate) environment_count: u32,
+
+    /// How many iterators the call frame has open where the handler begins.
+    pub(crate) iterator_count: u32,
 }
 
 impl Handler {
