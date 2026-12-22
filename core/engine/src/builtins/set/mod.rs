@@ -971,10 +971,10 @@ impl Set {
                     //     b. If SetDataHas(resultSetData, e) is false, then
                     //        i. Append e to resultSetData.
                     result_set.add(e);
-                    //  3. NOTE: The number of elements in O.[[SetData]] may have increased during execution of otherRec.[[Has]].
-                    //  4. Set thisSize to the number of elements in O.[[SetData]].
-                    this_size = this.borrow().data().full_len();
                 }
+                //      3. NOTE: The number of elements in O.[[SetData]] may have increased during execution of otherRec.[[Has]].
+                //      4. Set thisSize to the number of elements in O.[[SetData]].
+                this_size = this.borrow().data().full_len();
             }
 
         // 6. Else,

@@ -625,6 +625,39 @@ fn set_methods_visit_each_element_when_has_deletes() {
 }
 
 #[test]
+fn intersection_visits_elements_that_has_adds() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            function visits(set, change, answer = false) {
+                const seen = [];
+                const result = set.intersection({
+                    size: 2,
+                    has(value) {
+                        seen.push(value);
+                        if (value !== 1) return true;
+                        change(set);
+                        return answer;
+                    },
+                    keys() {
+                        return [].values();
+                    },
+                });
+                return `${seen} -> ${[...result]}`;
+            }
+        "#}),
+        TestAction::assert("visits(new Set([1]), set => set.add(3)) === '1,3 -> 3'"),
+        TestAction::assert("visits(new Set([1]), set => set.add(3), true) === '1,3 -> 1,3'"),
+        // The deleted element leaves an empty entry behind until the method is done.
+        TestAction::assert(indoc! {r#"
+            visits(new Set([1, 2]), set => {
+                set.delete(2);
+                set.add(3);
+            }) === '1,3 -> 3'
+        "#}),
+    ]);
+}
+
+#[test]
 fn for_each_native_skips_deleted_entries() {
     run_test_actions([TestAction::inspect_context(|ctx| {
         let set = JsSet::new(ctx);
