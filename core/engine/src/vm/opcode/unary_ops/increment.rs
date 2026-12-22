@@ -23,7 +23,7 @@ impl Inc {
             JsVariant::Integer32(number) if number < i32::MAX => {
                 (JsValue::from(number), JsValue::from(number + 1))
             }
-            _ => match value.to_numeric(context)? {
+            _ => match Self::numeric(&value, src, context)? {
                 Numeric::Number(number) => (JsValue::from(number), JsValue::from(number + 1f64)),
                 Numeric::BigInt(bigint) => (
                     JsValue::from(bigint.clone()),
@@ -34,6 +34,14 @@ impl Inc {
         context.vm.set_register(src.into(), numeric);
         context.vm.set_register(dst.into(), value);
         Ok(())
+    }
+
+    /// The number that `value` is. The register keeps `value` meanwhile: its conversion can throw.
+    fn numeric(value: &JsValue, src: RegisterOperand, context: &mut Context) -> JsResult<Numeric> {
+        if !value.is_number() {
+            context.vm.set_register(src.into(), value.clone());
+        }
+        value.to_numeric(context)
     }
 }
 

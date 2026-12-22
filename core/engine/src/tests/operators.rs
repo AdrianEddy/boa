@@ -277,6 +277,32 @@ fn unary_post() {
     ]);
 }
 
+/// A step of a variable that lives in a register: it is worth a number whatever the variable held, and leaves the variable
+/// alone where the conversion throws.
+#[test]
+fn unary_steps_of_a_local() {
+    run_test_actions([
+        TestAction::assert_eq("(() => { let a = '4'; return a++ })()", 4),
+        TestAction::assert_eq("(() => { let a = '4'; return a-- })()", 4),
+        TestAction::assert_eq("(() => { let a = '4'; const b = a++; return a + b })()", 9),
+        TestAction::assert_eq("(() => { let a = '4'; return ++a })()", 5),
+        TestAction::assert_eq("(() => { let a = 1.5; return a++ + a })()", 4),
+        TestAction::assert_eq("(() => { let a = 4; a = a++; return a })()", 4),
+        TestAction::assert_eq(
+            "(() => { let a = Symbol(); try { a++ } catch {} return typeof a })()",
+            js_str!("symbol"),
+        ),
+        TestAction::assert_eq(
+            "(() => { let a = { valueOf() { throw 1 } }; let n = 0; try { n = a-- } catch {} return typeof a + n })()",
+            js_str!("object0"),
+        ),
+        TestAction::assert_eq(
+            "(() => { let a = { valueOf() { throw 1 } }; try { --a } catch {} return typeof a })()",
+            js_str!("object"),
+        ),
+    ]);
+}
+
 #[test]
 fn unary_void() {
     run_test_actions([
