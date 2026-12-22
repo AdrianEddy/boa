@@ -2204,17 +2204,20 @@ impl String {
             }
         };
 
-        let s = s.iter().collect::<Vec<_>>();
-
-        let result = match normalization {
-            Normalization::Nfc => normalizers.nfc.as_borrowed().normalize_utf16(&s),
-            Normalization::Nfd => normalizers.nfd.as_borrowed().normalize_utf16(&s),
-            Normalization::Nfkc => normalizers.nfkc.as_borrowed().normalize_utf16(&s),
-            Normalization::Nfkd => normalizers.nfkd.as_borrowed().normalize_utf16(&s),
-        };
+        // An unpaired surrogate has no decomposition and composes with nothing, so it stays as it is.
+        // The normalizers would replace it with U+FFFD.
+        let result = s.map_valid_segments(|text| {
+            match normalization {
+                Normalization::Nfc => normalizers.nfc.as_borrowed().normalize(&text),
+                Normalization::Nfd => normalizers.nfd.as_borrowed().normalize(&text),
+                Normalization::Nfkc => normalizers.nfkc.as_borrowed().normalize(&text),
+                Normalization::Nfkd => normalizers.nfkd.as_borrowed().normalize(&text),
+            }
+            .into_owned()
+        });
 
         // 7. Return ns.
-        Ok(js_string!(&result[..]).into())
+        Ok(result.into())
     }
 
     /// `String.prototype.search( regexp )`

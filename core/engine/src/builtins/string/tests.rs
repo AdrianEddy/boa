@@ -975,3 +975,20 @@ fn match_with_overridden_exec() {
         js_str!("fake"),
     )]);
 }
+
+#[test]
+fn normalize_keeps_unpaired_surrogates() {
+    run_test_actions([
+        TestAction::assert(r#"("\u00e9\ud83d").normalize("NFD") === "e\u0301\ud83d""#),
+        TestAction::assert(r#"("e\u0301\ude00").normalize("NFC") === "\u00e9\ude00""#),
+        TestAction::assert(r#"("\ud83d\ufb01").normalize("NFKC") === "\ud83dfi""#),
+        TestAction::assert(r#"("\ufb01\ud83d\u00e9").normalize("NFKD") === "fi\ud83de\u0301""#),
+        // Two in the wrong order, beside a pair.
+        TestAction::assert(
+            r#"("\ude00\ud83d\u{1F600}e\u0301").normalize() === "\ude00\ud83d\u{1F600}\u00e9""#,
+        ),
+        // It keeps a letter and its accent apart.
+        TestAction::assert(r#"("e\ud83d\u0301").normalize("NFC") === "e\ud83d\u0301""#),
+        TestAction::assert(r#""\ud83d".normalize() === "\ud83d""#),
+    ]);
+}
