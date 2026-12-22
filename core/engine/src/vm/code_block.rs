@@ -822,7 +822,6 @@ impl CodeBlock {
             | Instruction::IteratorValue { dst }
             | Instruction::IteratorResult { dst }
             | Instruction::IteratorToArray { dst }
-            | Instruction::IteratorStackEmpty { dst }
             | Instruction::StoreEmptyObject { dst } => {
                 format!("dst:{dst}")
             }
@@ -938,7 +937,8 @@ impl CodeBlock {
             | Instruction::Reserved56
             | Instruction::Reserved57
             | Instruction::Reserved58
-            | Instruction::Reserved59 => unreachable!("Reserved opcodes are unreachable"),
+            | Instruction::Reserved59
+            | Instruction::Reserved60 => unreachable!("Reserved opcodes are unreachable"),
         }
     }
 }

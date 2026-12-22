@@ -2017,13 +2017,6 @@ generate_opcodes! {
     /// - Iterator Stack: `iterator` **=>** `iterator`
     IteratorToArray { dst: RegisterOperand },
 
-    /// Store `true` in dst if the iterator stack is empty.
-    ///
-    /// - Registers:
-    ///   - Output: dst
-    /// - Iterator Stack: **=>**
-    IteratorStackEmpty { dst: RegisterOperand },
-
     /// Creates a new iterator result object.
     ///
     /// - Operands:
@@ -2270,6 +2263,8 @@ generate_opcodes! {
     Reserved58 => Reserved,
     /// Reserved [`Opcode`].
     Reserved59 => Reserved,
+    /// Reserved [`Opcode`].
+    Reserved60 => Reserved,
     /// Declare `var` type variable during eval declaration instantiation.
     ///
     /// - Operands:

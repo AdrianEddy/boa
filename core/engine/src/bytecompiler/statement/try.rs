@@ -160,7 +160,7 @@ impl ByteCompiler<'_> {
     ///
     /// A generator can also be here because its `return()` was called, which has no exception: the register returned
     /// tells.
-    fn take_exception(&mut self, error: &Register) -> Option<Register> {
+    pub(crate) fn take_exception(&mut self, error: &Register) -> Option<Register> {
         if !self.is_generator() {
             self.bytecode.emit_exception(error.variable());
             return None;

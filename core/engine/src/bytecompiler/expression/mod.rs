@@ -225,18 +225,21 @@ impl ByteCompiler<'_> {
                 self.register_allocator.dealloc(resume_kind);
                 self.register_allocator.dealloc(is_return);
 
+                // Without a `return` method the value is awaited here. With one, its result has been.
                 self.patch_jump(return_method_undefined);
-                self.patch_jump(resume_return);
-
                 if self.is_async() {
                     self.bytecode.emit_await(dst.variable());
-                    self.bytecode.emit_pop();
-                } else {
-                    self.push_from_register(dst);
+                    let resume_kind = self.register_allocator.alloc();
+                    self.pop_into_register(&resume_kind);
+                    self.pop_into_register(dst);
+                    self.generator_next(dst, &resume_kind);
+                    self.register_allocator.dealloc(resume_kind);
                 }
-                self.close_active_iterators();
+                self.patch_jump(resume_return);
 
-                self.r#return(true);
+                // The generator returns, as with a `return()` that reaches a plain `yield`.
+                self.bytecode.emit_set_accumulator(dst.variable());
+                self.bytecode.emit_re_throw();
 
                 self.patch_jump(throw_method_undefined);
 

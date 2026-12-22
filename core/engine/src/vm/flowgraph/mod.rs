@@ -336,7 +336,6 @@ impl CodeBlock {
                 | Instruction::IteratorDone { .. }
                 | Instruction::IteratorToArray { .. }
                 | Instruction::IteratorReturn { .. }
-                | Instruction::IteratorStackEmpty { .. }
                 | Instruction::ValueNotNullOrUndefined { .. }
                 | Instruction::RestParameterInit { .. }
                 | Instruction::PushValueToArray { .. }
@@ -433,7 +432,8 @@ impl CodeBlock {
                 | Instruction::Reserved56
                 | Instruction::Reserved57
                 | Instruction::Reserved58
-                | Instruction::Reserved59 => unreachable!("Reserved opcodes are unreachable"),
+                | Instruction::Reserved59
+                | Instruction::Reserved60 => unreachable!("Reserved opcodes are unreachable"),
             }
         }
 

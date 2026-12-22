@@ -1,5 +1,8 @@
 use super::{ByteCompiler, Literal, Register};
-use crate::{js_string, vm::GeneratorResumeKind};
+use crate::{
+    js_string,
+    vm::{CallFrame, GeneratorResumeKind},
+};
 
 impl ByteCompiler<'_> {
     /// Closes an iterator
@@ -45,18 +48,40 @@ impl ByteCompiler<'_> {
         self.patch_jump(early_exit);
     }
 
-    /// Closes all active iterators in the current [`CallFrame`][crate::vm::CallFrame].
-    pub(super) fn close_active_iterators(&mut self) {
-        let start = self.next_opcode_location();
+    /// Closes the iterator of a loop or an array pattern that an exception leaves, or the `return()` of a generator, and
+    /// goes on with it.
+    pub(super) fn close_iterator_of_exception(&mut self, async_: bool) {
+        let error = self.register_allocator.alloc();
+        let returned = self.take_exception(&error);
+        let returns = returned
+            .as_ref()
+            .map(|returned| self.jump_if_true(returned));
 
-        let empty = self.register_allocator.alloc();
-        self.bytecode.emit_iterator_stack_empty(empty.variable());
-        let exit = self.jump_if_true(&empty);
-        self.register_allocator.dealloc(empty);
+        // What the iterator throws now is ignored: the exception was first.
+        let handler_index = self.push_handler();
+        self.iterator_close(async_);
+        self.patch_handler(handler_index);
+        self.bytecode.emit_throw(error.variable());
+        self.register_allocator.dealloc(error);
 
-        self.iterator_close(self.is_async_generator());
-        self.bytecode.emit_jump(start);
-        self.patch_jump(exit);
+        if let Some(returns) = returns {
+            self.patch_jump(returns);
+
+            // The value that the generator returns waits in the return value slot, which an `await` uses, and is lost when the
+            // iterator can't be closed.
+            let value = self.register_allocator.alloc();
+            self.bytecode
+                .emit_set_register_from_accumulator(value.variable());
+            self.bytecode
+                .emit_set_accumulator(CallFrame::undefined_register().variable());
+            self.iterator_close(async_);
+            self.bytecode.emit_set_accumulator(value.variable());
+            self.register_allocator.dealloc(value);
+            self.bytecode.emit_re_throw();
+        }
+        if let Some(returned) = returned {
+            self.register_allocator.dealloc(returned);
+        }
     }
 
     /// Yields from the current generator.

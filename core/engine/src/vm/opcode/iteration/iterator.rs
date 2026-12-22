@@ -395,27 +395,6 @@ impl Operation for IteratorToArray {
     const COST: u8 = 8;
 }
 
-/// `IteratorStackEmpty` implements the Opcode Operation for `Opcode::IteratorStackEmpty`
-///
-/// Operation:
-/// - Store `true` in dst if the iterator stack is empty.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct IteratorStackEmpty;
-
-impl IteratorStackEmpty {
-    #[inline(always)]
-    pub(crate) fn operation(empty: RegisterOperand, context: &mut Context) {
-        let is_empty = context.vm.frame().iterators.is_empty();
-        context.vm.set_register(empty.into(), is_empty.into());
-    }
-}
-
-impl Operation for IteratorStackEmpty {
-    const NAME: &'static str = "IteratorStackEmpty";
-    const INSTRUCTION: &'static str = "INST - IteratorStackEmpty";
-    const COST: u8 = 1;
-}
-
 /// `CreateIteratorResult` implements the Opcode Operation for `Opcode::CreateIteratorResult`
 ///
 /// Operation:
