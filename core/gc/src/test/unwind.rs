@@ -10,7 +10,7 @@ use super::run_test;
 use crate::{Ephemeron, Finalize, Gc, Trace, Tracer, force_collect};
 
 mod miri {
-    use std::{cell::Cell, panic::catch_unwind, rc::Rc};
+    use std::{cell::Cell, mem, panic::catch_unwind, rc::Rc};
 
     use super::super::{Harness, run_test};
     use crate::{
@@ -264,6 +264,62 @@ mod miri {
                 assert_eq!(cell.take().shared.as_deref(), Some(&1));
             }
 
+            force_collect();
+            Harness::assert_empty_gc();
+        });
+    }
+
+    #[test]
+    fn the_first_panic_while_tracing_a_cell_continues() {
+        thread_local!(static ARMED: Cell<bool> = const { Cell::new(false) });
+
+        /// Panics with its message, unless that is empty, while the non-roots are counted. The default
+        /// value that is in its place then panics when it is dropped.
+        #[derive(Default)]
+        struct Value(Cell<Option<&'static str>>);
+
+        impl Drop for Value {
+            fn drop(&mut self) {
+                if ARMED.take() {
+                    panic_with("");
+                }
+            }
+        }
+
+        impl Finalize for Value {}
+
+        // SAFETY: There is nothing to trace.
+        unsafe impl Trace for Value {
+            unsafe fn trace(&self, _tracer: &mut Tracer) {}
+
+            unsafe fn trace_non_roots(&self) {
+                if let Some(message) = self.0.take() {
+                    ARMED.set(true);
+                    if !message.is_empty() {
+                        panic_with(message);
+                    }
+                }
+            }
+
+            fn run_finalizer(&self) {}
+        }
+
+        run_test(|| {
+            // Restoring the value drops the default one in the cell, which panics too.
+            let cell = Gc::new(Cell::new(Value(Cell::new(Some("first")))));
+            let payload = catch_unwind(force_collect).unwrap_err();
+            assert_eq!(payload.downcast_ref(), Some(&"first"));
+            assert_eq!(LATER_DROPS.get(), 1, "a later payload is dropped");
+            force_collect();
+            drop(cell);
+
+            // A panic of the default value alone continues as well.
+            let cell = Gc::new(Cell::new(Value(Cell::new(Some("")))));
+            let payload = catch_unwind(force_collect).unwrap_err();
+            assert!(payload.is::<Later>());
+            mem::forget(payload);
+            force_collect();
+            drop(cell);
             force_collect();
             Harness::assert_empty_gc();
         });

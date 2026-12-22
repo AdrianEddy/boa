@@ -9,14 +9,13 @@ use std::{
         NonZeroI8, NonZeroI16, NonZeroI32, NonZeroI64, NonZeroI128, NonZeroIsize, NonZeroU8,
         NonZeroU16, NonZeroU32, NonZeroU64, NonZeroU128, NonZeroUsize,
     },
-    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     path::{Path, PathBuf},
     rc::Rc,
     sync::atomic,
     time::{Instant, SystemTime},
 };
 
-use crate::GcErasedPointer;
+use crate::{FirstPanic, GcErasedPointer};
 
 /// A queue used to trace [`crate::Gc<T>`] non-recursively.
 #[doc(hidden)]
@@ -526,11 +525,12 @@ impl<T: Trace + Default> Finalize for Cell<T> {}
 unsafe impl<T: Trace + Default> Trace for Cell<T> {
     custom_trace!(this, mark, {
         let v = this.take();
-        let result = catch_unwind(AssertUnwindSafe(|| mark(&v)));
-        this.set(v);
-        if let Err(payload) = result {
-            resume_unwind(payload);
-        }
+        let mut first_panic = FirstPanic::default();
+        first_panic.catch(|| mark(&v));
+        // The destructor of the default value is user code too.
+        let default = this.replace(v);
+        first_panic.catch(|| drop(default));
+        first_panic.resume();
     });
 }
 
