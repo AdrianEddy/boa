@@ -700,6 +700,68 @@ fn nested_throws_do_not_exhaust_the_value_stack() {
     );
 }
 
+/// So must the operands that the frame of the handler had pushed for the expression that threw.
+#[test]
+fn caught_throws_drop_the_operands_of_the_interrupted_expression() {
+    run_test_actions_with(
+        [
+            TestAction::assert_eq(
+                indoc! {r#"
+                    let caught = 0;
+                    const before = stackLength();
+                    for (let i = 0; i < 5; i++) {
+                        try { pair(9, null.x); } catch { caught++; }
+                        try { pair(9, pair(1, undefined())); } catch { caught++; }
+                        try { new Map(9, null.x); } catch { caught++; }
+                    }
+                    const after = stackLength();
+                    pair(caught, after - before)
+                "#},
+                js_string!("15|0"),
+            ),
+            // The `return` waits while the `finally` block catches, and the call waits for an array pattern in its argument.
+            TestAction::assert_eq(
+                indoc! {r#"
+                    let left = 0;
+                    function waits() {
+                        const before = stackLength();
+                        try { return "kept"; } finally {
+                            try { pair(9, null.x); } catch {}
+                            left += stackLength() - before;
+                        }
+                    }
+                    function pattern() {
+                        const before = stackLength();
+                        let a;
+                        try { return pair(1, [a = null.x] = []); } catch {
+                            left += stackLength() - before;
+                            return "caught";
+                        }
+                    }
+                    pair(pair(waits(), pattern()), left)
+                "#},
+                js_string!("kept|caught|0"),
+            ),
+            TestAction::assert_eq(
+                indoc! {r#"
+                    const lengths = [];
+                    function* catcher() {
+                        for (;;) {
+                            try { pair(9, yield); } catch { lengths.push(stackLength()); }
+                        }
+                    }
+                    const catching = catcher();
+                    catching.next();
+                    for (let i = 0; i < 5; i++) { catching.throw(1); }
+                    pair(lengths.length, lengths[4] - lengths[0])
+                "#},
+                js_string!("5|0"),
+            ),
+        ],
+        &mut value_stack_test_context(),
+    );
+}
+
 /// These call, evaluation and resumption paths must restore the value stack after a throw.
 #[test]
 fn throws_leave_the_value_stack_as_they_found_it() {

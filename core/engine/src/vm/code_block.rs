@@ -77,8 +77,8 @@ unsafe impl Trace for CodeBlockFlags {
 ///
 /// If any exception happens and gets caught by this handler, the `pc` will be set to `end` of the
 /// [`Handler`] and any environments and open iterators that were pushed after the handler are removed.
-/// The values of frames unwound to reach the handler are removed from the stack, but values that the
-/// handling frame itself pushed are not.
+/// The values of frames unwound to reach the handler are removed from the stack, and so are the
+/// operands that the handling frame itself pushed.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Handler {
     pub(crate) start: Address,
