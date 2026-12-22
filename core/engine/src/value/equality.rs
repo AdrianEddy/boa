@@ -31,6 +31,11 @@ impl JsValue {
     ///
     /// This method is executed when doing strict equality comparisons with the `===` operator.
     /// For more information, check <https://tc39.es/ecma262/#sec-strict-equality-comparison>.
+    ///
+    /// Two distinct objects are never equal here. The operator also asks
+    /// [`HostHooks::is_same_host_value`], which needs a context.
+    ///
+    /// [`HostHooks::is_same_host_value`]: crate::context::HostHooks::is_same_host_value
     #[must_use]
     pub fn strict_equals(&self, other: &Self) -> bool {
         // 1. If Type(x) is different from Type(y), return false.
@@ -58,6 +63,52 @@ impl JsValue {
         }
     }
 
+    /// [`Self::strict_equals`], with the host's answer for two distinct objects.
+    #[inline]
+    pub(crate) fn strict_equals_in(&self, other: &Self, context: &mut Context) -> bool {
+        match Self::as_objects(self, other) {
+            Some((x, y)) => Self::are_equal_objects(&x, &y, context),
+            None => self.strict_equals(other),
+        }
+    }
+
+    /// [`Self::same_value`], with the host's answer for two distinct objects.
+    #[inline]
+    pub(crate) fn same_value_in(x: &Self, y: &Self, context: &mut Context) -> bool {
+        match Self::as_objects(x, y) {
+            Some((x, y)) => Self::are_equal_objects(&x, &y, context),
+            None => Self::same_value(x, y),
+        }
+    }
+
+    /// [`Self::same_value_zero`], with the host's answer for two distinct objects.
+    #[inline]
+    pub(crate) fn same_value_zero_in(x: &Self, y: &Self, context: &mut Context) -> bool {
+        match Self::as_objects(x, y) {
+            Some((x, y)) => Self::are_equal_objects(&x, &y, context),
+            None => Self::same_value_zero(x, y),
+        }
+    }
+
+    /// Both values as objects, if both are.
+    #[inline]
+    pub(crate) fn as_objects(x: &Self, y: &Self) -> Option<(JsObject, JsObject)> {
+        if x.is_object() && y.is_object() {
+            x.as_object().zip(y.as_object())
+        } else {
+            None
+        }
+    }
+
+    /// Whether two objects are equal: the same object, or two that the host says are one value
+    /// ([`HostHooks::is_same_host_value`]).
+    ///
+    /// [`HostHooks::is_same_host_value`]: crate::context::HostHooks::is_same_host_value
+    #[inline]
+    pub(crate) fn are_equal_objects(x: &JsObject, y: &JsObject, context: &mut Context) -> bool {
+        JsObject::equals(x, y) || context.host_hooks().is_same_host_value(x, y, context)
+    }
+
     /// Abstract equality comparison.
     ///
     /// This method is executed when doing abstract equality comparisons with the `==` operator.
@@ -67,7 +118,7 @@ impl JsValue {
         // 1. If Type(x) is the same as Type(y), then
         //     a. Return the result of performing Strict Equality Comparison x === y.
         if self.get_type() == other.get_type() {
-            return Ok(self.strict_equals(other));
+            return Ok(self.strict_equals_in(other, context));
         }
 
         Ok(match (self.variant(), other.variant()) {
@@ -181,7 +232,11 @@ impl JsValue {
     /// More information:
     ///  - [ECMAScript][spec]
     ///
+    /// Two distinct objects are never the same value here; `Object.is` also asks
+    /// [`HostHooks::is_same_host_value`], which needs a context.
+    ///
     /// [spec]: https://tc39.es/ecma262/#sec-samevalue
+    /// [`HostHooks::is_same_host_value`]: crate::context::HostHooks::is_same_host_value
     #[must_use]
     pub fn same_value(x: &Self, y: &Self) -> bool {
         // 1. If Type(x) is different from Type(y), return false.

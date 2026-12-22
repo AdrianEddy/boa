@@ -622,11 +622,11 @@ impl OrdinaryObject {
     }
 
     /// Uses the `SameValue` algorithm to check equality of objects
-    pub fn is(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    pub fn is(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
         let x = args.get_or_undefined(0);
         let y = args.get_or_undefined(1);
 
-        Ok(JsValue::same_value(x, y).into())
+        Ok(JsValue::same_value_in(x, y, context).into())
     }
 
     /// Get the `prototype` of an object.

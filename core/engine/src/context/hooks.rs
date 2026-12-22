@@ -182,6 +182,35 @@ pub trait HostHooks {
         None
     }
 
+    /// Whether two host-defined objects, which are not the same object, stand for the same value.
+    ///
+    /// A host can represent a value of its own (a color, a point, a unit of measurement) by an
+    /// object. Two such objects can then be equal without being identical, as two strings are.
+    /// `==`, `===`, their negations, `switch`, `Object.is` and the searches `indexOf`,
+    /// `lastIndexOf` and `includes` ask this hook, after the specification's comparison found
+    /// two distinct objects.
+    ///
+    /// Everything else compares objects by identity: the keys of a `Map` or a `Set`, because a key
+    /// has to keep its hash while its object changes, the invariants of a `Proxy`, and the methods
+    /// of [`JsValue`][crate::JsValue] that take no context ([`JsValue::strict_equals`],
+    /// [`JsValue::same_value`]).
+    ///
+    /// # Requirements
+    ///
+    /// - It must return `false` if either `x` or `y` is not an object that the host defined.
+    ///   ECMAScript code can observe any other answer.
+    /// - It must be symmetric and transitive.
+    /// - It must not run ECMAScript code of the objects, as [`JsObject::get`] can: a comparison of
+    ///   two objects has no side effects, and an error thrown there would be lost.
+    ///
+    /// The default implementation returns `false`: an object is equal to itself only, as
+    /// [`SameValueNonNumber`][spec] requires.
+    ///
+    /// [spec]: https://tc39.es/ecma262/#sec-samevaluenonnumber
+    fn is_same_host_value(&self, _x: &JsObject, _y: &JsObject, _context: &mut Context) -> bool {
+        false
+    }
+
     /// Gets the current UTC time of the host, in milliseconds since epoch.
     ///
     /// Defaults to using [`OffsetDateTime::now_utc`] on all targets,

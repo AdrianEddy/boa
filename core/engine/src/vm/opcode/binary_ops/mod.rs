@@ -1,11 +1,26 @@
 use super::{IndexOperand, RegisterOperand};
-use crate::{Context, JsResult, error::JsNativeError, vm::opcode::Operation};
+use crate::{Context, JsResult, JsValue, error::JsNativeError, vm::opcode::Operation};
 
 pub(crate) mod logical;
 pub(crate) mod macro_defined;
 
 pub(crate) use logical::*;
 pub(crate) use macro_defined::*;
+
+/// Strict equality of two registers, with the host's answer for two distinct objects.
+#[inline(always)]
+pub(super) fn strict_equals(
+    lhs: RegisterOperand,
+    rhs: RegisterOperand,
+    context: &mut Context,
+) -> bool {
+    let lhs = context.vm.get_register(lhs.into());
+    let rhs = context.vm.get_register(rhs.into());
+    match JsValue::as_objects(lhs, rhs) {
+        Some((x, y)) => JsValue::are_equal_objects(&x, &y, context),
+        None => lhs.strict_equals(rhs),
+    }
+}
 
 /// `StrictEq` implements the Opcode Operation for `Opcode::StrictEq`
 ///
@@ -20,9 +35,7 @@ impl StrictEq {
         (dst, lhs, rhs): (RegisterOperand, RegisterOperand, RegisterOperand),
         context: &mut Context,
     ) {
-        let lhs = context.vm.get_register(lhs.into());
-        let rhs = context.vm.get_register(rhs.into());
-        let value = lhs.strict_equals(rhs);
+        let value = strict_equals(lhs, rhs, context);
         context.vm.set_register(dst.into(), value.into());
     }
 }
@@ -46,9 +59,7 @@ impl StrictNotEq {
         (dst, lhs, rhs): (RegisterOperand, RegisterOperand, RegisterOperand),
         context: &mut Context,
     ) {
-        let lhs = context.vm.get_register(lhs.into());
-        let rhs = context.vm.get_register(rhs.into());
-        let value = !lhs.strict_equals(rhs);
+        let value = !strict_equals(lhs, rhs, context);
         context.vm.set_register(dst.into(), value.into());
     }
 }

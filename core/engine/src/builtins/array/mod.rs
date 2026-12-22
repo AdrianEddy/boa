@@ -1495,7 +1495,7 @@ impl Array {
             if let Some(element_k) = o.try_get(k, context)? {
                 // ii. Let same be IsStrictlyEqual(searchElement, elementK).
                 // iii. If same is true, return 𝔽(k).
-                if search_element.strict_equals(&element_k) {
+                if search_element.strict_equals_in(&element_k, context) {
                     return Ok(JsValue::new(k));
                 }
             }
@@ -1569,7 +1569,7 @@ impl Array {
             if let Some(element_k) = o.try_get(k, context)? {
                 // ii. Let same be IsStrictlyEqual(searchElement, elementK).
                 // iii. If same is true, return 𝔽(k).
-                if JsValue::strict_equals(search_element, &element_k) {
+                if search_element.strict_equals_in(&element_k, context) {
                     return Ok(JsValue::new(k));
                 }
             }
@@ -2066,7 +2066,7 @@ impl Array {
             // a. Let elementK be ? Get(O, ! ToString(𝔽(k))).
             let element_k = o.get(k, context)?;
             // b. If SameValueZero(searchElement, elementK) is true, return true.
-            if JsValue::same_value_zero(search_element, &element_k) {
+            if JsValue::same_value_zero_in(search_element, &element_k, context) {
                 return Ok(JsValue::new(true));
             }
             // c. Set k to k + 1.

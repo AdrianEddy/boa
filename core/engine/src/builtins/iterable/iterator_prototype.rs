@@ -502,7 +502,7 @@ impl Iterator {
                 // i. Set skipped to skipped + 1.
                 skipped += 1;
             // d. Else if SameValueZero(value, searchElement) is true, then
-            } else if JsValue::same_value_zero(&value, search_element) {
+            } else if JsValue::same_value_zero_in(&value, search_element, context) {
                 // i. Return ? IteratorClose(iterated, NormalCompletion(true)).
                 return iterated.close(Ok(true.into()), context);
             }
