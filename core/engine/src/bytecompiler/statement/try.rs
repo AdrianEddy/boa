@@ -228,6 +228,15 @@ impl ByteCompiler<'_> {
             None
         };
 
+        // So does the value of a `return` that led here, unless the block has an ending of its own.
+        let waiting = self.returned_value.take().map(|value| {
+            let waiting = self.register_allocator.alloc();
+            self.bytecode
+                .emit_move(waiting.variable(), value.variable());
+            self.returned_value = Some(value);
+            waiting
+        });
+
         if let Some(value) = self.completion_value.take() {
             // The block's own completion value counts only where a jump leaves the block.
             let before = self.register_allocator.alloc();
@@ -243,6 +252,14 @@ impl ByteCompiler<'_> {
             self.register_allocator.dealloc(before);
         } else {
             self.compile_block(finally.block());
+        }
+
+        if let Some(waiting) = waiting {
+            if let Some(value) = &self.returned_value {
+                self.bytecode
+                    .emit_move(value.variable(), waiting.variable());
+            }
+            self.register_allocator.dealloc(waiting);
         }
 
         if let Some(returned) = returned {

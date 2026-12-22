@@ -104,3 +104,62 @@ fn an_async_functions_finally_has_the_last_word() {
         assert_eq!(got.to_std_string_escaped(), settled, "{body}");
     }
 }
+
+/// Each `break`, `continue` and `return` goes where it says, however many `finally` blocks stand between.
+#[test]
+fn jumps_go_their_own_way_through_nested_finally_blocks() {
+    assert_values(&[
+        (
+            "var i = 0, r = ''; do { try { try { if (++i === 2) { r += 'b'; break } r += 'c'; continue } finally { } } \
+             finally { } } while (i < 3); r + i",
+            "cb2",
+        ),
+        (
+            "var s = ''; o: for (var i = 0; i < 5; ++i) { for (var j = 0; j < 2; ++j) { try { try { s += i + '' + j; \
+             if (i === 0) continue; if (i === 1) continue o; if (i === 2) break; if (i === 3) break o } finally { s += 'x' } } \
+             finally { s += 'y ' } } s += '|' } s",
+            "00xy 01xy |10xy 20xy |30xy ",
+        ),
+        (
+            "(function () { var s = ''; for (var i = 0; i < 4; ++i) { try { try { if (i === 0) continue; \
+             if (i === 2) return s + 'R' } finally { s += 'x' } } finally { s += 'y' } s += i } })()",
+            "xyxy1R",
+        ),
+        (
+            "(function () { for (;;) { try { try { try { if (true) return 1; break } finally { } } finally { } } finally { } } \
+             return 2 })()",
+            "1",
+        ),
+    ]);
+}
+
+/// A returned value waits for the `finally` block, whatever that one throws and catches, returns or jumps over.
+#[test]
+fn a_returned_value_outlives_the_finally_block() {
+    assert_values(&[
+        (
+            "(function () { try { return 1 } finally { try { Math.max(9, null.x) } catch (e) { } } })()",
+            "1",
+        ),
+        (
+            "(function () { try { return 1 } finally { L: { try { return 2 } finally { break L } } } })()",
+            "1",
+        ),
+        (
+            "(function () { try { return 1 } finally { for (var i = 0; i < 2; ++i) { try { return 2 } finally { continue } } } })()",
+            "1",
+        ),
+        (
+            "(function () { try { return 1 } finally { try { return 2 } finally { } } })()",
+            "2",
+        ),
+        (
+            "(function () { try { try { return 1 } finally { try { throw 2 } catch (e) { } } } finally { [3].map(x => x) } })()",
+            "1",
+        ),
+        (
+            "(function () { for (var i = 0; ; ++i) { try { if (i === 1) return i; return 7 } finally { if (i === 0) continue } } })()",
+            "1",
+        ),
+    ]);
+}

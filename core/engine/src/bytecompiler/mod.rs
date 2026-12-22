@@ -503,6 +503,9 @@ pub struct ByteCompiler<'ctx> {
     /// ([`ByteCompiler::compile_completion_value`]).
     completion_value: Option<Register>,
 
+    /// The register that holds the value of a `return` that waits for a `finally` block, in a function that has one.
+    returned_value: Option<Register>,
+
     /// `[[ThisMode]]`
     pub(crate) this_mode: ThisMode,
 
@@ -676,6 +679,7 @@ impl<'ctx> ByteCompiler<'ctx> {
             const_binding_cache: FxHashMap::default(),
             jump_info: Vec::new(),
             completion_value: None,
+            returned_value: None,
             async_handler: None,
             json_parse,
             variable_scope,

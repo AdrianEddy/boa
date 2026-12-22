@@ -58,8 +58,11 @@ pub(crate) enum JumpRecordAction {
     /// and the `break` goes to the end of the loop, this is solved by having a jump table (See [`crate::vm::opcode::Opcode::JumpTable`])
     /// at the end of finally (It is constructed in [`ByteCompiler::pop_try_with_finally_control_info()`]).
     HandleFinally {
-        /// Jump table index.
-        index: u32,
+        /// [`JumpControlInfo`] index of the try statement.
+        ///
+        /// The jump's place in its jump table is the one it is transferred to: known only then, as jumps that wait at an
+        /// inner statement arrive one after the other.
+        control: u32,
         /// Register for the flag that indicated if the finally block needs to re throw.
         finally_throw_flag: u32,
         /// Register for the index in the jump table.
@@ -72,7 +75,18 @@ pub(crate) enum JumpRecordAction {
 pub(crate) enum JumpRecordKind {
     Break,
     Continue,
-    Return { return_value_on_stack: bool },
+    Return(ReturnedValue),
+}
+
+/// Where the value of a `return` statement is, on its way out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReturnedValue {
+    /// In the return value slot of the VM: the function ends without a `return`.
+    Accumulator,
+    /// On the stack: nothing runs before the function returns it.
+    Stack,
+    /// In [`ByteCompiler::returned_value`]: a `finally` block runs, which can throw and catch, and `return` or jump itself.
+    Register,
 }
 
 /// This represents a local control flow handling. See [`JumpRecordKind`] for types.
@@ -113,13 +127,13 @@ impl JumpRecord {
                     }
                 }
                 JumpRecordAction::HandleFinally {
-                    index: value,
+                    control,
                     finally_throw_flag,
                     finally_throw_index,
                 } => {
                     // Note: +1 because 0 is reserved for the fallthrough entry of the
                     // jump table emitted in `pop_try_with_finally_control_info`.
-                    let index = value as i32 + 1;
+                    let index = compiler.jump_info[control as usize].jumps.len() as i32 + 1;
                     compiler
                         .bytecode
                         .emit_store_false(finally_throw_flag.into());
@@ -135,14 +149,22 @@ impl JumpRecord {
         match self.kind {
             JumpRecordKind::Break => compiler.patch_jump(self.label),
             JumpRecordKind::Continue => compiler.patch_jump_with_target(self.label, start_address),
-            JumpRecordKind::Return {
-                return_value_on_stack,
-            } => {
-                if return_value_on_stack {
-                    let value = compiler.register_allocator.alloc();
-                    compiler.pop_into_register(&value);
-                    compiler.bytecode.emit_set_accumulator(value.variable());
-                    compiler.register_allocator.dealloc(value);
+            JumpRecordKind::Return(value) => {
+                match value {
+                    ReturnedValue::Accumulator => {}
+                    ReturnedValue::Stack => {
+                        let value = compiler.register_allocator.alloc();
+                        compiler.pop_into_register(&value);
+                        compiler.bytecode.emit_set_accumulator(value.variable());
+                        compiler.register_allocator.dealloc(value);
+                    }
+                    ReturnedValue::Register => {
+                        let value = compiler
+                            .returned_value
+                            .as_ref()
+                            .expect("a jump with it was recorded");
+                        compiler.bytecode.emit_set_accumulator(value.variable());
+                    }
                 }
 
                 match (compiler.is_async(), compiler.is_generator()) {

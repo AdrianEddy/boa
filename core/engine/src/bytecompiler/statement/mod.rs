@@ -1,4 +1,4 @@
-use super::jump_control::{JumpRecord, JumpRecordAction, JumpRecordKind};
+use super::jump_control::{JumpRecord, JumpRecordAction, JumpRecordKind, ReturnedValue};
 use crate::{bytecompiler::ByteCompiler, vm::CallFrame};
 use boa_ast::{Statement, StatementListItem, statement::LabelledItem};
 
@@ -132,13 +132,25 @@ impl ByteCompiler<'_> {
     pub(crate) fn r#return(&mut self, return_value_on_stack: bool) {
         let actions = self.return_jump_record_actions();
 
-        JumpRecord::new(
-            JumpRecordKind::Return {
-                return_value_on_stack,
-            },
-            actions,
-        )
-        .perform_actions(Self::DUMMY_ADDRESS, self);
+        let value = if !return_value_on_stack {
+            ReturnedValue::Accumulator
+        } else if actions
+            .iter()
+            .any(|action| matches!(action, JumpRecordAction::HandleFinally { .. }))
+        {
+            let value = match self.returned_value.take() {
+                Some(value) => value,
+                None => self.register_allocator.alloc_persistent(),
+            };
+            self.pop_into_register(&value);
+            self.returned_value = Some(value);
+            ReturnedValue::Register
+        } else {
+            ReturnedValue::Stack
+        };
+
+        JumpRecord::new(JumpRecordKind::Return(value), actions)
+            .perform_actions(Self::DUMMY_ADDRESS, self);
     }
 
     fn return_jump_record_actions(&self) -> Vec<JumpRecordAction> {
@@ -151,7 +163,7 @@ impl ByteCompiler<'_> {
                 && let Some((finally_throw_flag, finally_throw_index)) = info.finally_throw
             {
                 actions.push(JumpRecordAction::HandleFinally {
-                    index: info.jumps.len() as u32,
+                    control: i as u32,
                     finally_throw_flag,
                     finally_throw_index,
                 });
