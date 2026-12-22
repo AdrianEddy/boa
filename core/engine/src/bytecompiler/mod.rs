@@ -503,7 +503,8 @@ pub struct ByteCompiler<'ctx> {
     /// ([`ByteCompiler::compile_completion_value`]).
     completion_value: Option<Register>,
 
-    /// The register that holds the value of a `return` that waits for a `finally` block, in a function that has one.
+    /// The register that holds the value of a `return` that waits for a `finally` block or an iterator's `return`, in a
+    /// function that has one.
     returned_value: Option<Register>,
 
     /// `[[ThisMode]]`

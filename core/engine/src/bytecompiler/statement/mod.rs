@@ -136,7 +136,7 @@ impl ByteCompiler<'_> {
             ReturnedValue::Accumulator
         } else if actions
             .iter()
-            .any(|action| matches!(action, JumpRecordAction::HandleFinally { .. }))
+            .any(|action| !matches!(action, JumpRecordAction::PopEnvironments { .. }))
         {
             let value = match self.returned_value.take() {
                 Some(value) => value,
@@ -171,6 +171,7 @@ impl ByteCompiler<'_> {
             }
 
             if info.iterator_loop() {
+                actions.push(JumpRecordAction::Transfer { index: i as u32 });
                 actions.push(JumpRecordAction::CloseIterator {
                     r#async: info.for_await_of_loop(),
                 });

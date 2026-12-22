@@ -30,7 +30,8 @@ pub(crate) enum JumpRecordAction {
     /// Places [`crate::vm::opcode::Opcode::PopEnvironment`] opcodes, `count` times.
     PopEnvironments { count: u32 },
 
-    /// Closes the an iterator.
+    /// Closes the iterator of a loop that the jump leaves. It follows a [`JumpRecordAction::Transfer`] to that loop, whose
+    /// own exception handler ends with its body: an error that the iterator's `return` throws is not the body's.
     CloseIterator { r#async: bool },
 
     /// Handles finally, this needs to be done if we are in the try or catch section of a try statement that
@@ -85,7 +86,8 @@ pub(crate) enum ReturnedValue {
     Accumulator,
     /// On the stack: nothing runs before the function returns it.
     Stack,
-    /// In [`ByteCompiler::returned_value`]: a `finally` block runs, which can throw and catch, and `return` or jump itself.
+    /// In [`ByteCompiler::returned_value`]: a `finally` block runs, which can throw and catch, and `return` or jump itself,
+    /// or an iterator is closed.
     Register,
 }
 
@@ -437,6 +439,29 @@ impl ByteCompiler<'_> {
         self.handlers[handler_index].end = handler_address;
     }
 
+    /// Handles the jumps that were transferred to `info`, whose statement ends here.
+    fn perform_transferred_jumps(&mut self, info: JumpControlInfo) {
+        let start_address = info.start_address();
+        let (arrived, passing): (Vec<_>, Vec<_>) = info
+            .jumps
+            .into_iter()
+            .partition(|jump_record| jump_record.actions.is_empty());
+
+        // The ones that only come through, on their way further out, have more to do. The statement's own end goes past them.
+        if !passing.is_empty() {
+            let past = self.jump();
+            for jump_record in passing {
+                self.patch_jump(jump_record.label);
+                jump_record.perform_actions(start_address, self);
+            }
+            self.patch_jump(past);
+        }
+
+        for jump_record in arrived {
+            jump_record.perform_actions(start_address, self);
+        }
+    }
+
     // ---- Labelled Statement JumpControlInfo methods ---- //
 
     /// Pushes a `LabelledStatement`'s `JumpControlInfo` onto the `jump_info` stack.
@@ -461,10 +486,7 @@ impl ByteCompiler<'_> {
         assert!(info.is_labelled());
         assert!(info.label().is_some());
 
-        let start_address = info.start_address();
-        for jump_record in info.jumps {
-            jump_record.perform_actions(start_address, self);
-        }
+        self.perform_transferred_jumps(info);
     }
     // ---- `IterationStatement`'s `JumpControlInfo` methods ---- //
 
@@ -519,10 +541,7 @@ impl ByteCompiler<'_> {
 
         assert!(info.is_loop());
 
-        let start_address = info.start_address();
-        for jump_record in info.jumps {
-            jump_record.perform_actions(start_address, self);
-        }
+        self.perform_transferred_jumps(info);
     }
 
     // ---- `SwitchStatement` `JumpControlInfo` methods ---- //
@@ -548,10 +567,7 @@ impl ByteCompiler<'_> {
 
         assert!(info.is_switch());
 
-        let start_address = info.start_address();
-        for jump_record in info.jumps {
-            jump_record.perform_actions(start_address, self);
-        }
+        self.perform_transferred_jumps(info);
     }
 
     // ---- `TryStatement`'s `JumpControlInfo` methods ---- //
