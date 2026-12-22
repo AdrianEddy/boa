@@ -128,6 +128,32 @@ fn async_iterator_close_in_continue_is_awaited() {
     ]);
 }
 
+/// An array pattern asks its iterator no more once it is done, and doesn't close it.
+#[test]
+fn array_pattern_longer_than_its_iterator() {
+    run_test_actions([
+        TestAction::run_harness(),
+        TestAction::run(indoc! {r#"
+            var calls;
+            // Done at the first step, and then not any more.
+            function once() {
+                calls = [];
+                return { [Symbol.iterator]() { return this },
+                    next() { calls.push("next"); return { done: calls.length === 1, value: calls.length } },
+                    return() { calls.push("return"); return {} } };
+            }
+        "#}),
+        TestAction::assert("{ const [a, b] = once(); a === undefined && b === undefined }"),
+        TestAction::assert("arrayEquals(calls, ['next'])"),
+        TestAction::assert("{ const [a, , b = 7, ...c] = once(); b === 7 && c.length === 0 }"),
+        TestAction::assert("arrayEquals(calls, ['next'])"),
+        TestAction::assert(
+            "{ let a, b; [a, ...[b]] = once(); a === undefined && b === undefined }",
+        ),
+        TestAction::assert("arrayEquals(calls, ['next'])"),
+    ]);
+}
+
 #[test]
 fn mixed_iterators_close_in_continue() {
     run_test_actions([

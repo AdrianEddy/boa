@@ -145,8 +145,13 @@ impl IteratorNext {
             .pop()
             .expect("iterator stack should have at least an iterator");
 
+        // An array pattern can be longer than its iterator: the elements after the end ask no more.
         // An iterator that fails is done, and stays: the handler of an array pattern closes the pattern's own iterator.
-        let result = iterator.step(context);
+        let result = if iterator.done() {
+            Ok(true)
+        } else {
+            iterator.step(context)
+        };
         context.vm.frame_mut().iterators.push(iterator);
         result.map(drop)
     }
@@ -360,7 +365,7 @@ impl IteratorToArray {
 
         let mut values = Vec::new();
 
-        loop {
+        while !iterator.done() {
             let done = match iterator.step(context) {
                 Ok(done) => done,
                 Err(err) => {
