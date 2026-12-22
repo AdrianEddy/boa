@@ -9,6 +9,7 @@ use std::{
         NonZeroI8, NonZeroI16, NonZeroI32, NonZeroI64, NonZeroI128, NonZeroIsize, NonZeroU8,
         NonZeroU16, NonZeroU32, NonZeroU64, NonZeroU128, NonZeroUsize,
     },
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     path::{Path, PathBuf},
     rc::Rc,
     sync::atomic,
@@ -525,8 +526,11 @@ impl<T: Trace + Default> Finalize for Cell<T> {}
 unsafe impl<T: Trace + Default> Trace for Cell<T> {
     custom_trace!(this, mark, {
         let v = this.take();
-        mark(&v);
+        let result = catch_unwind(AssertUnwindSafe(|| mark(&v)));
         this.set(v);
+        if let Err(payload) = result {
+            resume_unwind(payload);
+        }
     });
 }
 

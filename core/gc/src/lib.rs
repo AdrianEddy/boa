@@ -26,8 +26,10 @@ pub(crate) mod internals;
 use internals::{EphemeronBox, ErasedEphemeronBox, ErasedWeakMapBox, WeakMapBox};
 use pointers::{NonTraceable, RawWeakMap};
 use std::{
+    any::Any,
     cell::{Cell, RefCell},
     mem,
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     ptr::NonNull,
 };
 
@@ -93,7 +95,7 @@ impl Drop for BoaGc {
 }
 
 // Whether or not the thread is currently in the sweep phase of garbage collection.
-// During this phase, attempts to dereference a `Gc<T>` pointer will trigger a panic.
+// During this phase, attempts to dereference a `Gc<T>` pointer trigger a panic in debug builds.
 /// `DropGuard` flags whether the Collector is currently running `Collector::sweep()` or `Collector::dump()`
 ///
 /// While the `DropGuard` is active, all `GcBox`s must not be dereferenced or accessed as it could cause Undefined Behavior
@@ -206,6 +208,77 @@ struct Unreachables {
     weak: Vec<NonNull<dyn ErasedEphemeronBox>>,
 }
 
+/// Abandons a collection that is interrupted by a panic in the first mark.
+///
+/// By then the collector has only changed the marks and the non-root counts in the headers. If they
+/// were left there, the next collection would free nodes that are still reachable, so all of them
+/// are cleared. What a `Trace` implementation changed on its own is not undone.
+struct AbandonOnUnwind<'a> {
+    strongs: &'a [GcErasedPointer],
+    weaks: &'a [EphemeronPointer],
+}
+
+impl Drop for AbandonOnUnwind<'_> {
+    fn drop(&mut self) {
+        for node in self.strongs {
+            // SAFETY: node must be valid as marking cannot drop any node.
+            let node_ref = unsafe { node.as_ref() };
+            node_ref.header.unmark();
+            node_ref.reset_non_root_count();
+        }
+
+        for eph in self.weaks {
+            // SAFETY: node must be valid as marking cannot drop any node.
+            let header = unsafe { eph.as_ref() }.header();
+            header.unmark();
+            header.reset_non_root_count();
+        }
+    }
+}
+
+/// Aborts the process if a collection is interrupted by a panic in the second mark.
+///
+/// The handles inside of a finalized node are no longer counted as references. If such a node
+/// stayed in the heap, the next collection could free what it points at.
+struct AbortOnUnwind;
+
+impl Drop for AbortOnUnwind {
+    fn drop(&mut self) {
+        // This only runs while unwinding, and a panic that leaves a destructor then aborts.
+        panic!("a garbage collection was interrupted after its first mark");
+    }
+}
+
+/// The first panic of the finalizers and the destructors that a collection runs.
+#[derive(Default)]
+struct FirstPanic(Option<Box<dyn Any + Send>>);
+
+impl FirstPanic {
+    /// Calls `f`, and keeps its panic if it is the first one.
+    fn catch(&mut self, f: impl FnOnce()) {
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(f)) {
+            self.keep(payload);
+        }
+    }
+
+    #[cold]
+    fn keep(&mut self, payload: Box<dyn Any + Send>) {
+        if self.0.is_none() {
+            self.0 = Some(payload);
+        } else if let Err(payload) = catch_unwind(AssertUnwindSafe(|| drop(payload))) {
+            // The destructor of a payload can panic too, and the one of that payload as well.
+            mem::forget(payload);
+        }
+    }
+
+    /// Continues the panic, if there was one.
+    fn resume(self) {
+        if let Some(payload) = self.0 {
+            resume_unwind(payload);
+        }
+    }
+}
+
 /// This collector currently functions in four main phases
 ///
 /// Mark -> Finalize -> Mark -> Sweep
@@ -218,12 +291,34 @@ struct Unreachables {
 /// A better approach in a more concurrent structure may be to reorder.
 ///
 /// Mark -> Sweep -> Finalize
+///
+/// # Panics
+///
+/// The collector calls user code: `Trace` and `Finalize` implementations and destructors. If that
+/// panics, the panic only leaves the collector once the heap is consistent. Otherwise the next
+/// collection would free reachable nodes or access freed ones.
+///
+/// - A panic in the first mark abandons the collection.
+/// - A panic in a finalizer or in a destructor continues after the collection has completed. If a
+///   finalizer panics before all the handles of its node are finalized, the nodes behind the others
+///   stay in the heap for good.
+/// - A panic in the second mark aborts the process, since the collection can neither be abandoned
+///   nor completed. The second mark traces the nodes that a finalizer made reachable again, and once
+///   more the values of the ephemerons that are alive.
+///
+/// This is about panics only. A node that a finalizer makes reachable again stays in the heap with
+/// handles that are no longer counted, whether anything panics or not.
 struct Collector;
 
 impl Collector {
     /// Run a collection on the full heap.
     fn collect(gc: &mut BoaGc) {
         gc.runtime.collections += 1;
+
+        let abandon_on_unwind = AbandonOnUnwind {
+            strongs: &gc.strongs,
+            weaks: &gc.weaks,
+        };
 
         Self::trace_non_roots(gc);
 
@@ -233,15 +328,22 @@ impl Collector {
 
         assert!(tracer.is_empty(), "The queue should be empty");
 
+        mem::forget(abandon_on_unwind);
+        let mut first_panic = FirstPanic::default();
+
         // Only finalize if there are any unreachable nodes.
         if !unreachables.strong.is_empty() || !unreachables.weak.is_empty() {
             // Finalize all the unreachable nodes.
             // SAFETY: All passed pointers are valid, since we won't deallocate until `Self::sweep`.
-            unsafe { Self::finalize(unreachables) };
+            unsafe { Self::finalize(unreachables, &mut first_panic) };
+
+            let abort_on_unwind = AbortOnUnwind;
 
             // Reuse the tracer's already allocated capacity.
             let _final_unreachables =
                 Self::mark_heap(&mut tracer, &gc.strongs, &gc.weaks, &gc.weak_maps);
+
+            mem::forget(abort_on_unwind);
         }
 
         // SAFETY: The head of our linked list is always valid per the invariants of our GC.
@@ -250,6 +352,7 @@ impl Collector {
                 &mut gc.strongs,
                 &mut gc.weaks,
                 &mut gc.runtime.bytes_allocated,
+                &mut first_panic,
             );
         }
 
@@ -275,6 +378,8 @@ impl Collector {
         gc.strongs.shrink_to(gc.strongs.len() >> 2);
         gc.weaks.shrink_to(gc.weaks.len() >> 2);
         gc.weak_maps.shrink_to(gc.weak_maps.len() >> 2);
+
+        first_panic.resume();
     }
 
     fn trace_non_roots(gc: &BoaGc) {
@@ -419,21 +524,23 @@ impl Collector {
     /// # Safety
     ///
     /// Passing a `strong` or a `weak` vec with invalid pointers will result in Undefined Behaviour.
-    unsafe fn finalize(unreachables: Unreachables) {
+    unsafe fn finalize(unreachables: Unreachables, first_panic: &mut FirstPanic) {
+        // A finalizer that panics can leave handles of its node counted. What they point at then
+        // stays in the heap for good, but it isn't freed too early.
         for node in unreachables.strong {
             // SAFETY: The caller must ensure all pointers inside `unreachables.strong` are valid.
             let node_ref = unsafe { node.as_ref() };
             let run_finalizer_fn = node_ref.run_finalizer_fn();
 
             // SAFETY: The function pointer is appropriate for this node type because we extract it from it's VTable.
-            unsafe {
+            first_panic.catch(|| unsafe {
                 run_finalizer_fn(node);
-            }
+            });
         }
         for node in unreachables.weak {
             // SAFETY: The caller must ensure all pointers inside `unreachables.weak` are valid.
             let node = unsafe { node.as_ref() };
-            node.finalize_and_clear();
+            first_panic.catch(|| node.finalize_and_clear());
         }
     }
 
@@ -447,6 +554,7 @@ impl Collector {
         strong: &mut Vec<GcErasedPointer>,
         weak: &mut Vec<EphemeronPointer>,
         total_allocated: &mut usize,
+        first_panic: &mut FirstPanic,
     ) {
         let _guard = DropGuard::new();
 
@@ -466,9 +574,9 @@ impl Collector {
                 *total_allocated -= size;
 
                 // SAFETY: The function pointer is appropriate for this node type because we extract it from it's VTable.
-                unsafe {
+                first_panic.catch(|| unsafe {
                     drop_fn(*node);
-                }
+                });
 
                 false
             }
@@ -508,6 +616,7 @@ impl Collector {
 
         // Not initializing a dropguard since this should only be invoked when BOA_GC is being dropped.
         let _guard = DropGuard::new();
+        let mut first_panic = FirstPanic::default();
 
         for node in mem::take(&mut gc.strongs) {
             // SAFETY:
@@ -516,21 +625,31 @@ impl Collector {
             let drop_fn = unsafe { node.as_ref() }.drop_fn();
 
             // SAFETY: The function pointer is appropriate for this node type because we extract it from it's VTable.
-            unsafe {
+            first_panic.catch(|| unsafe {
                 drop_fn(node);
-            }
+            });
         }
 
         for node in mem::take(&mut gc.weaks) {
             // SAFETY:
             // The `Allocator` must always ensure its start node is a valid, non-null pointer that
             // was allocated by `Box::from_raw(Box::new(..))`.
-            let _unmarked_node = unsafe { Box::from_raw(node.as_ptr()) };
+            let unmarked_node = unsafe { Box::from_raw(node.as_ptr()) };
+            first_panic.catch(|| drop(unmarked_node));
         }
+
+        first_panic.resume();
     }
 }
 
 /// Forcefully runs a garbage collection of all inaccessible nodes.
+///
+/// # Panics
+///
+/// Continues a panic of a [`Trace`] or [`Finalize`] implementation, or of the destructor of a
+/// collected value, after which the heap can still be used. If a [`Trace`] implementation panics
+/// after the finalizers ran, the process aborts. That can be the one of a node that a finalizer made
+/// reachable again, or of the value of an [`Ephemeron`].
 pub fn force_collect() {
     BOA_GC.with(|current| {
         let mut gc = current.borrow_mut();
