@@ -730,6 +730,64 @@ fn for_loop_continue_label() {
     )]);
 }
 
+/// A statement can have several labels, and `continue` can name each of them.
+#[test]
+fn continue_to_any_label_of_the_loop() {
+    run_test_actions([
+        TestAction::assert_eq(
+            indoc! {r#"
+                var str = "";
+                var count = 0;
+                a: b: c: for (let i = 0; i < 3; i++) {
+                    if (++count > 9) break;
+                    for (const x of [0]) {
+                        str += i;
+                        if (i == 0) continue a;
+                        if (i == 1) continue b;
+                        continue c;
+                    }
+                }
+                str
+            "#},
+            js_str!("012"),
+        ),
+        TestAction::assert_eq(
+            indoc! {r#"
+                str = "";
+                count = 0;
+                a: b: do {
+                    str += ++count;
+                    if (count < 3) continue a;
+                    str += "x";
+                } while (count < 2);
+                str
+            "#},
+            js_str!("12"),
+        ),
+        TestAction::assert_eq(
+            indoc! {r#"
+                str = "";
+                a: b: for (const x of [1, 2]) {
+                    for (const y of [3, 4]) {
+                        str += x + "" + y + " ";
+                        continue a;
+                    }
+                }
+                str
+            "#},
+            js_str!("13 23 "),
+        ),
+        TestAction::assert_eq(
+            indoc! {r#"
+                str = "";
+                a: { b: while (str.length < 3) { str += "b"; continue b; } str += "a"; }
+                str
+            "#},
+            js_str!("bbba"),
+        ),
+    ]);
+}
+
 #[test]
 fn for_in_declaration() {
     run_test_actions([

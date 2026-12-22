@@ -3,6 +3,7 @@ use crate::bytecompiler::{
     jump_control::{JumpRecord, JumpRecordAction, JumpRecordKind},
 };
 use boa_ast::statement::Continue;
+use boa_interner::Sym;
 
 impl ByteCompiler<'_> {
     #[allow(clippy::unnecessary_wraps)]
@@ -30,12 +31,11 @@ impl ByteCompiler<'_> {
                 actions.push(JumpRecordAction::Transfer { index: i as u32 });
             }
 
-            if let Some(label) = node.label() {
-                if info.label() == Some(label) {
-                    actions.push(JumpRecordAction::Transfer { index: i as u32 });
-                    break;
-                }
-            } else if info.is_loop() {
+            if info.is_loop()
+                && node
+                    .label()
+                    .is_none_or(|label| self.loop_has_label(i, label))
+            {
                 actions.push(JumpRecordAction::Transfer { index: i as u32 });
                 break;
             }
@@ -50,5 +50,19 @@ impl ByteCompiler<'_> {
 
         actions.reverse();
         actions
+    }
+
+    /// Whether `label` is in the [label set] of the loop at `index` in the jump control infos: a statement can have several
+    /// labels, `a: b: while (…) continue a;`.
+    ///
+    /// [label set]: https://tc39.es/ecma262/#sec-runtime-semantics-labelledevaluation
+    fn loop_has_label(&self, index: usize, label: Sym) -> bool {
+        let label = Some(label);
+        self.jump_info[index].label() == label
+            || self.jump_info[..index]
+                .iter()
+                .rev()
+                .take_while(|info| info.is_labelled())
+                .any(|info| info.label() == label)
     }
 }
