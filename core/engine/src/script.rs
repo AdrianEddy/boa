@@ -157,7 +157,7 @@ impl Script {
             }
 
             compiler.global_declaration_instantiation(source);
-            compiler.compile_statement_list(source.statements(), true, false);
+            compiler.compile_completion_value(source.statements().statements());
 
             Gc::new(compiler.finish())
         };

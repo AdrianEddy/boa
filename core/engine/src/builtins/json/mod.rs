@@ -306,7 +306,7 @@ impl Json {
                 spanned_source_text,
                 SourcePath::Json,
             );
-            compiler.compile_statement_list(script.statements(), true, false);
+            compiler.compile_completion_value(script.statements().statements());
             Gc::new(compiler.finish())
         };
 

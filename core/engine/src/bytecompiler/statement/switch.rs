@@ -3,7 +3,8 @@ use boa_ast::statement::Switch;
 
 impl ByteCompiler<'_> {
     /// Compile a [`Switch`] `boa_ast` node
-    pub(crate) fn compile_switch(&mut self, switch: &Switch, use_expr: bool) {
+    pub(crate) fn compile_switch(&mut self, switch: &Switch) {
+        self.reset_completion_value();
         let value = self.register_allocator.alloc();
         self.compile_expr(switch.val(), &value);
         let outer_scope = self.push_declarative_scope(switch.scope());
@@ -11,7 +12,7 @@ impl ByteCompiler<'_> {
         self.block_declaration_instantiation(switch);
 
         let start_address = self.next_opcode_location();
-        self.push_switch_control_info(None, start_address, use_expr);
+        self.push_switch_control_info(None, start_address);
 
         let mut labels = Vec::with_capacity(switch.cases().len());
 
@@ -45,7 +46,7 @@ impl ByteCompiler<'_> {
             };
             self.patch_jump(label);
 
-            self.compile_statement_list(case.body(), use_expr, true);
+            self.compile_statement_list(case.body(), true);
         }
 
         if !default_label_set {

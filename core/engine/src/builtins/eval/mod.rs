@@ -318,7 +318,7 @@ impl Eval {
 
         compiler.eval_declaration_instantiation(&body, strict, &variable_scope, bindings);
 
-        compiler.compile_statement_list(body.statements(), true, false);
+        compiler.compile_completion_value(body.statements().statements());
 
         let code_block = Gc::new(compiler.finish());
 

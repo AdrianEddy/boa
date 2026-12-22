@@ -25,10 +25,11 @@ Location     Handler      Opcode                            Operands
   00006f                    Pop                               
   000070                    Jump                              address:000037
   000075                    Jump                              address:000010
-  00007a                    GetNameGlobal                     dst:r03, binding_index:1, ic_index:1
-  000087                    SetAccumulator                    src:r03
-  00008c                    CheckReturn                       
-  00008d                    Return                            
+  00007a                    StoreUndefined                    dst:r03
+  00007f                    GetNameGlobal                     dst:r03, binding_index:1, ic_index:1
+  00008c                    SetAccumulator                    src:r03
+  000091                    CheckReturn                       
+  000092                    Return                            
 
 Register Count: 8, Flags: CodeBlockFlags(HAS_PROTOTYPE_PROPERTY)
 Constants:

@@ -1,6 +1,6 @@
 use super::jump_control::{JumpRecord, JumpRecordAction, JumpRecordKind};
 use crate::{bytecompiler::ByteCompiler, vm::CallFrame};
-use boa_ast::Statement;
+use boa_ast::{Statement, StatementListItem, statement::LabelledItem};
 
 mod block;
 mod r#break;
@@ -12,46 +12,75 @@ mod switch;
 mod r#try;
 mod with;
 
+/// Is it a statement whose completion value is `undefined` where it would be empty?
+///
+/// Each of them starts with [`ByteCompiler::reset_completion_value`].
+const fn ends_with_a_value(statement: &Statement) -> bool {
+    matches!(
+        statement,
+        Statement::If(_)
+            | Statement::ForLoop(_)
+            | Statement::ForInLoop(_)
+            | Statement::ForOfLoop(_)
+            | Statement::WhileLoop(_)
+            | Statement::DoWhileLoop(_)
+            | Statement::Switch(_)
+            | Statement::Try(_)
+            | Statement::With(_)
+    )
+}
+
+/// Does the statement, run to its end, always replace the completion value before it?
+///
+/// A labelled block may be left before its first value.
+pub(super) fn replaces_completion_value(statement: &Statement) -> bool {
+    match statement {
+        Statement::Expression(_) => true,
+        Statement::Block(block) => block.statement_list().statements().iter().any(|item| {
+            matches!(item, StatementListItem::Statement(statement) if replaces_completion_value(statement))
+        }),
+        Statement::Labelled(labelled) => match labelled.item() {
+            LabelledItem::Statement(Statement::Block(_)) | LabelledItem::FunctionDeclaration(_) => {
+                false
+            }
+            LabelledItem::Statement(statement) => replaces_completion_value(statement),
+        },
+        statement => ends_with_a_value(statement),
+    }
+}
+
 impl ByteCompiler<'_> {
     /// Compiles a [`Statement`] `boa_ast` node.
-    pub fn compile_stmt(&mut self, node: &Statement, use_expr: bool, root_statement: bool) {
+    pub fn compile_stmt(&mut self, node: &Statement) {
         match node {
             Statement::Var(var) => self.compile_var_decl(var),
-            Statement::If(node) => self.compile_if(node, use_expr),
+            Statement::If(node) => self.compile_if(node),
             Statement::ForLoop(for_loop) => {
-                self.compile_for_loop(for_loop, None, use_expr);
+                self.compile_for_loop(for_loop, None);
             }
             Statement::ForInLoop(for_in_loop) => {
-                self.compile_for_in_loop(for_in_loop, None, use_expr);
+                self.compile_for_in_loop(for_in_loop, None);
             }
             Statement::ForOfLoop(for_of_loop) => {
-                self.compile_for_of_loop(for_of_loop, None, use_expr);
+                self.compile_for_of_loop(for_of_loop, None);
             }
             Statement::WhileLoop(while_loop) => {
-                self.compile_while_loop(while_loop, None, use_expr);
+                self.compile_while_loop(while_loop, None);
             }
             Statement::DoWhileLoop(do_while_loop) => {
-                self.compile_do_while_loop(do_while_loop, None, use_expr);
+                self.compile_do_while_loop(do_while_loop, None);
             }
             Statement::Block(block) => {
-                self.compile_block(block, use_expr);
+                self.compile_block(block);
             }
             Statement::Labelled(labelled) => {
-                self.compile_labelled(labelled, use_expr);
+                self.compile_labelled(labelled);
             }
             Statement::Continue(node) => {
-                if root_statement && (use_expr || self.jump_control_info_has_use_expr()) {
-                    self.bytecode
-                        .emit_set_accumulator(CallFrame::undefined_register().variable());
-                }
-                self.compile_continue(*node, use_expr);
+                self.compile_continue(*node);
             }
             Statement::Break(node) => {
-                if root_statement && (use_expr || self.jump_control_info_has_use_expr()) {
-                    self.bytecode
-                        .emit_set_accumulator(CallFrame::undefined_register().variable());
-                }
-                self.compile_break(*node, use_expr);
+                self.compile_break(*node);
             }
             Statement::Throw(throw) => {
                 let mut compiler = self.position_guard(throw.target());
@@ -62,7 +91,7 @@ impl ByteCompiler<'_> {
                 compiler.register_allocator.dealloc(error);
             }
             Statement::Switch(switch) => {
-                self.compile_switch(switch, use_expr);
+                self.compile_switch(switch);
             }
             Statement::Return(ret) => {
                 if let Some(expr) = ret.target() {
@@ -86,18 +115,16 @@ impl ByteCompiler<'_> {
 
                 self.r#return(true);
             }
-            Statement::Try(t) => self.compile_try(t, use_expr),
+            Statement::Try(t) => self.compile_try(t),
             Statement::Expression(expr) => {
-                if use_expr {
-                    let value = self.register_allocator.alloc();
+                if let Some(value) = self.completion_value.take() {
                     self.compile_expr(expr, &value);
-                    self.bytecode.emit_set_accumulator(value.variable());
-                    self.register_allocator.dealloc(value);
+                    self.completion_value = Some(value);
                 } else {
                     self.compile_expr_for_side_effects(expr);
                 }
             }
-            Statement::With(with) => self.compile_with(with, use_expr),
+            Statement::With(with) => self.compile_with(with),
             Statement::Empty | Statement::Debugger => {}
         }
     }

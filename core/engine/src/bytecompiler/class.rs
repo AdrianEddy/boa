@@ -130,7 +130,7 @@ impl ByteCompiler<'_> {
 
             {
                 let mut compiler = compiler.position_guard(expr);
-                compiler.compile_statement_list(expr.body().statement_list(), false, false);
+                compiler.compile_statement_list(expr.body().statement_list(), false);
             }
 
             compiler.bytecode.emit_store_undefined(value.variable());
@@ -622,11 +622,7 @@ impl ByteCompiler<'_> {
 
                     {
                         let mut compiler = compiler.position_guard(block.statements());
-                        compiler.compile_statement_list(
-                            block.statements().statement_list(),
-                            false,
-                            false,
-                        );
+                        compiler.compile_statement_list(block.statements().statement_list(), false);
                     }
 
                     let code = Gc::new(compiler.finish());

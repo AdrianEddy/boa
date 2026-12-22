@@ -51,8 +51,7 @@ use crate::{
     },
 };
 use boa_ast::{
-    Declaration, Expression, LinearSpan, Position, Spanned, Statement, StatementList,
-    StatementListItem,
+    Declaration, Expression, LinearSpan, Position, Spanned, StatementList, StatementListItem,
     declaration::{Binding, LexicalDeclaration, VarDeclaration},
     expression::{
         Call, Identifier, New, Optional, OptionalOperationKind,
@@ -71,7 +70,6 @@ use boa_ast::{
         FormalParameterList, FunctionBody, FunctionDeclaration, FunctionExpression,
         GeneratorDeclaration, GeneratorExpression, PrivateName,
     },
-    operations::returns_value,
     pattern::Pattern,
     property::MethodDefinitionKind,
     scope::{BindingLocator, BindingLocatorError, FunctionScopes, IdentifierReference, Scope},
@@ -501,6 +499,10 @@ pub struct ByteCompiler<'ctx> {
 
     pub(crate) register_allocator: RegisterAllocator,
 
+    /// The register that holds the completion value, while statements that have one are compiled
+    /// ([`ByteCompiler::compile_completion_value`]).
+    completion_value: Option<Register>,
+
     /// `[[ThisMode]]`
     pub(crate) this_mode: ThisMode,
 
@@ -673,6 +675,7 @@ impl<'ctx> ByteCompiler<'ctx> {
             bindings_map: FxHashMap::default(),
             const_binding_cache: FxHashMap::default(),
             jump_info: Vec::new(),
+            completion_value: None,
             async_handler: None,
             json_parse,
             variable_scope,
@@ -1711,28 +1714,58 @@ impl<'ctx> ByteCompiler<'ctx> {
     }
 
     /// Compile a [`StatementList`].
-    pub fn compile_statement_list(&mut self, list: &StatementList, use_expr: bool, block: bool) {
-        if use_expr || self.jump_control_info_has_use_expr() {
-            let mut use_expr_index = 0;
-            for (i, statement) in list.statements().iter().enumerate() {
-                match statement {
-                    StatementListItem::Statement(statement) => match statement.as_ref() {
-                        Statement::Break(_) | Statement::Continue(_) => break,
-                        Statement::Empty | Statement::Var(_) => {}
-                        Statement::Block(block) if !returns_value(block) => {}
-                        _ => use_expr_index = i,
-                    },
-                    StatementListItem::Declaration(_) => {}
-                }
-            }
+    pub fn compile_statement_list(&mut self, list: &StatementList, block: bool) {
+        for item in list.statements() {
+            self.compile_stmt_list_item(item, block);
+        }
+    }
 
-            for (i, item) in list.statements().iter().enumerate() {
-                self.compile_stmt_list_item(item, i == use_expr_index, block);
+    /// Compile the statements of a script, a direct `eval` or a function body whose value without a
+    /// `return` is their completion value.
+    ///
+    /// The value is kept in a register of the frame, where a call after it can't replace it, and written
+    /// wherever ECMAScript writes the `[[Value]]` of the completion record: by an expression statement, and
+    /// as `undefined` by the statements that end in `UpdateEmpty(..., undefined)`.
+    ///
+    /// The value is that of the statements the compiler is given: the optimizer, which a script goes through and an
+    /// `eval` doesn't, takes `if (false) 1` out of `5; if (false) 1` before, and leaves 5 where ECMAScript has
+    /// `undefined`.
+    ///
+    /// More information:
+    ///  - [ECMAScript reference][spec]
+    ///
+    /// [spec]: https://tc39.es/ecma262/#sec-completion-record-specification-type
+    pub(crate) fn compile_completion_value(&mut self, items: &[StatementListItem]) {
+        // Nothing before the last statement that is sure to replace the value can be it.
+        let first = items.iter().rposition(|item| match item {
+            StatementListItem::Statement(statement) => {
+                statement::replaces_completion_value(statement)
             }
-        } else {
-            for item in list.statements() {
-                self.compile_stmt_list_item(item, false, block);
-            }
+            StatementListItem::Declaration(_) => false,
+        });
+        let (before, items) = items.split_at(first.unwrap_or(0));
+        for item in before {
+            self.compile_stmt_list_item(item, false);
+        }
+
+        let value = self.register_allocator.alloc();
+        self.bytecode.emit_store_undefined(value.variable());
+        self.completion_value = Some(value);
+        for item in items {
+            self.compile_stmt_list_item(item, false);
+        }
+        let value = self
+            .completion_value
+            .take()
+            .expect("the completion value is given back by every statement");
+        self.bytecode.emit_set_accumulator(value.variable());
+        self.register_allocator.dealloc(value);
+    }
+
+    /// The completion value so far is `undefined`, where one is kept.
+    pub(crate) fn reset_completion_value(&mut self) {
+        if let Some(value) = &self.completion_value {
+            self.bytecode.emit_store_undefined(value.variable());
         }
     }
 
@@ -2388,10 +2421,10 @@ impl<'ctx> ByteCompiler<'ctx> {
     }
 
     /// Compile a [`StatementListItem`].
-    fn compile_stmt_list_item(&mut self, item: &StatementListItem, use_expr: bool, block: bool) {
+    fn compile_stmt_list_item(&mut self, item: &StatementListItem, block: bool) {
         match item {
             StatementListItem::Statement(stmt) => {
-                self.compile_stmt(stmt, use_expr, false);
+                self.compile_stmt(stmt);
             }
             StatementListItem::Declaration(decl) => self.compile_decl(decl, block),
         }

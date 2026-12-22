@@ -6,7 +6,7 @@ use boa_ast::statement::Continue;
 
 impl ByteCompiler<'_> {
     #[allow(clippy::unnecessary_wraps)]
-    pub(crate) fn compile_continue(&mut self, node: Continue, _use_expr: bool) {
+    pub(crate) fn compile_continue(&mut self, node: Continue) {
         let actions = self.continue_jump_record_actions(node);
 
         JumpRecord::new(JumpRecordKind::Continue, actions)

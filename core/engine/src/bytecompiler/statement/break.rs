@@ -6,7 +6,7 @@ use boa_ast::statement::Break;
 
 impl ByteCompiler<'_> {
     /// Compile a [`Break`] `boa_ast` node
-    pub(crate) fn compile_break(&mut self, node: Break, _use_expr: bool) {
+    pub(crate) fn compile_break(&mut self, node: Break) {
         let actions = self.break_jump_record_actions(node);
 
         JumpRecord::new(JumpRecordKind::Break, actions).perform_actions(Self::DUMMY_ADDRESS, self);

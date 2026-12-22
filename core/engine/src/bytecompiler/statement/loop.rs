@@ -15,12 +15,8 @@ use crate::{
 };
 
 impl ByteCompiler<'_> {
-    pub(crate) fn compile_for_loop(
-        &mut self,
-        for_loop: &ForLoop,
-        label: Option<Sym>,
-        use_expr: bool,
-    ) {
+    pub(crate) fn compile_for_loop(&mut self, for_loop: &ForLoop, label: Option<Sym>) {
+        self.reset_completion_value();
         let mut let_binding_indices = None;
         let mut outer_scope_local = None;
         let mut outer_scope = None;
@@ -67,7 +63,7 @@ impl ByteCompiler<'_> {
             }
         }
 
-        self.push_empty_loop_jump_control(use_expr);
+        self.push_empty_loop_jump_control();
 
         // Hoist loop-invariant constants from the condition (e.g. `10` in `i < 10`)
         // so the value is loaded into a register once, not on every iteration.
@@ -134,7 +130,7 @@ impl ByteCompiler<'_> {
             .condition()
             .map(|condition| self.compile_condition_and_branch(condition, hoisted.as_ref()));
 
-        self.compile_stmt(for_loop.body(), use_expr, true);
+        self.compile_stmt(for_loop.body());
 
         self.bytecode.emit_jump(start_address);
 
@@ -153,12 +149,8 @@ impl ByteCompiler<'_> {
         self.pop_declarative_scope(outer_scope);
     }
 
-    pub(crate) fn compile_for_in_loop(
-        &mut self,
-        for_in_loop: &ForInLoop,
-        label: Option<Sym>,
-        use_expr: bool,
-    ) {
+    pub(crate) fn compile_for_in_loop(&mut self, for_in_loop: &ForInLoop, label: Option<Sym>) {
+        self.reset_completion_value();
         // Handle https://tc39.es/ecma262/#prod-annexB-ForInOfStatement
         if let IterableLoopInitializer::Var(var) = for_in_loop.initializer()
             && let Binding::Identifier(ident) = var.binding()
@@ -183,7 +175,7 @@ impl ByteCompiler<'_> {
         self.register_allocator.dealloc(value);
 
         let start_address = self.next_opcode_location();
-        self.push_loop_control_info_for_of_in_loop(label, start_address, use_expr);
+        self.push_loop_control_info_for_of_in_loop(label, start_address);
         self.bytecode.emit_increment_loop_iteration();
 
         self.bytecode.emit_iterator_next();
@@ -249,7 +241,7 @@ impl ByteCompiler<'_> {
             self.register_allocator.dealloc(value);
         }
 
-        self.compile_stmt(for_in_loop.body(), use_expr, true);
+        self.compile_stmt(for_in_loop.body());
         self.pop_declarative_scope(outer_scope);
 
         self.bytecode.emit_jump(start_address);
@@ -262,12 +254,8 @@ impl ByteCompiler<'_> {
         self.patch_jump(early_exit);
     }
 
-    pub(crate) fn compile_for_of_loop(
-        &mut self,
-        for_of_loop: &ForOfLoop,
-        label: Option<Sym>,
-        use_expr: bool,
-    ) {
+    pub(crate) fn compile_for_of_loop(&mut self, for_of_loop: &ForOfLoop, label: Option<Sym>) {
+        self.reset_completion_value();
         let outer_scope = self.push_declarative_scope(for_of_loop.iterable_scope());
         let object = self.register_allocator.alloc();
         self.compile_expr(for_of_loop.iterable(), &object);
@@ -284,9 +272,9 @@ impl ByteCompiler<'_> {
 
         let start_address = self.next_opcode_location();
         if for_of_loop.r#await() {
-            self.push_loop_control_info_for_await_of_loop(label, start_address, use_expr);
+            self.push_loop_control_info_for_await_of_loop(label, start_address);
         } else {
-            self.push_loop_control_info_for_of_in_loop(label, start_address, use_expr);
+            self.push_loop_control_info_for_of_in_loop(label, start_address);
         }
         self.bytecode.emit_increment_loop_iteration();
 
@@ -393,7 +381,7 @@ impl ByteCompiler<'_> {
             handler_index
         };
 
-        self.compile_stmt(for_of_loop.body(), use_expr, true);
+        self.compile_stmt(for_of_loop.body());
 
         {
             let exit = self.jump();
@@ -422,22 +410,18 @@ impl ByteCompiler<'_> {
         self.iterator_close(for_of_loop.r#await());
     }
 
-    pub(crate) fn compile_while_loop(
-        &mut self,
-        while_loop: &WhileLoop,
-        label: Option<Sym>,
-        use_expr: bool,
-    ) {
+    pub(crate) fn compile_while_loop(&mut self, while_loop: &WhileLoop, label: Option<Sym>) {
+        self.reset_completion_value();
         // Hoist loop-invariant constants from the condition.
         let hoisted = self.try_hoist_loop_condition(Some(while_loop.condition()));
 
         let start_address = self.next_opcode_location();
         self.bytecode.emit_increment_loop_iteration();
-        self.push_loop_control_info(label, start_address, use_expr);
+        self.push_loop_control_info(label, start_address);
 
         let exit = self.compile_condition_and_branch(while_loop.condition(), hoisted.as_ref());
 
-        self.compile_stmt(while_loop.body(), use_expr, true);
+        self.compile_stmt(while_loop.body());
 
         self.bytecode.emit_jump(start_address);
 
@@ -453,8 +437,8 @@ impl ByteCompiler<'_> {
         &mut self,
         do_while_loop: &DoWhileLoop,
         label: Option<Sym>,
-        use_expr: bool,
     ) {
+        self.reset_completion_value();
         // Hoist loop-invariant constants from the condition.
         let hoisted = self.try_hoist_loop_condition(Some(do_while_loop.cond()));
 
@@ -462,7 +446,7 @@ impl ByteCompiler<'_> {
 
         let start_address = self.next_opcode_location();
 
-        self.push_loop_control_info(label, start_address, use_expr);
+        self.push_loop_control_info(label, start_address);
 
         let condition_label_address = self.next_opcode_location();
         self.bytecode.emit_increment_loop_iteration();
@@ -471,7 +455,7 @@ impl ByteCompiler<'_> {
 
         self.patch_jump(initial_label);
 
-        self.compile_stmt(do_while_loop.body(), use_expr, true);
+        self.compile_stmt(do_while_loop.body());
 
         self.bytecode.emit_jump(condition_label_address);
         self.patch_jump(exit);

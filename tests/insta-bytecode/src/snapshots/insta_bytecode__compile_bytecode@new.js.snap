@@ -14,27 +14,28 @@ Location     Handler      Opcode                            Operands
   000032                    PopEnvironment                    
   000033                    PopPrivateEnvironment             
   000034                    DefInitVar                        src:r01, binding_index:1
-  00003d                    StoreNewArray                     dst:r02
-  000042                    GetNameGlobal                     dst:r06, binding_index:2, ic_index:0
-  00004f                    PushFromRegister                  src:r00
-  000054                    PushFromRegister                  src:r06
-  000059                    StoreInt32                        value:100000, dst:r06
-  000062                    PushFromRegister                  src:r06
-  000067                    New                               argument_count:1
-  00006c                    PopIntoRegister                   dst:r04
-  000071                    GetPropertyByName                 dst:r05, value:r04, ic:(name:map entries:())
-  00007e                    PushFromRegister                  src:r04
-  000083                    PushFromRegister                  src:r05
-  000088                    GetFunction                       index:4, dst:r04
-  000091                    PushFromRegister                  src:r04
-  000096                    Call                              argument_count:1
-  00009b                    PopIntoRegister                   dst:r03
-  0000a0                    GetIterator                       src:r03
-  0000a5                    PushIteratorToArray               array:r02
-  0000aa                    GetLengthProperty                 dst:r01, value:r02, ic:(name:length entries:())
-  0000b7                    SetAccumulator                    src:r01
-  0000bc                    CheckReturn                       
-  0000bd                    Return                            
+  00003d                    StoreUndefined                    dst:r01
+  000042                    StoreNewArray                     dst:r02
+  000047                    GetNameGlobal                     dst:r06, binding_index:2, ic_index:0
+  000054                    PushFromRegister                  src:r00
+  000059                    PushFromRegister                  src:r06
+  00005e                    StoreInt32                        value:100000, dst:r06
+  000067                    PushFromRegister                  src:r06
+  00006c                    New                               argument_count:1
+  000071                    PopIntoRegister                   dst:r04
+  000076                    GetPropertyByName                 dst:r05, value:r04, ic:(name:map entries:())
+  000083                    PushFromRegister                  src:r04
+  000088                    PushFromRegister                  src:r05
+  00008d                    GetFunction                       index:4, dst:r04
+  000096                    PushFromRegister                  src:r04
+  00009b                    Call                              argument_count:1
+  0000a0                    PopIntoRegister                   dst:r03
+  0000a5                    GetIterator                       src:r03
+  0000aa                    PushIteratorToArray               array:r02
+  0000af                    GetLengthProperty                 dst:r01, value:r02, ic:(name:length entries:())
+  0000bc                    SetAccumulator                    src:r01
+  0000c1                    CheckReturn                       
+  0000c2                    Return                            
 
 Register Count: 7, Flags: CodeBlockFlags(HAS_PROTOTYPE_PROPERTY)
 Constants:
@@ -50,8 +51,8 @@ Bindings:
     0002: Array, scope: GlobalObject
 Handlers: <empty>
 Source Map:
-    0000: 61..89: (3, 52)
-    0001: 89..113: (3, 5)
-    0002: 113..136: (3, 52)
-    0003: 136..160: (3, 27)
-    0004: 160..183: (3, 52)
+    0000: 66..94: (3, 52)
+    0001: 94..118: (3, 5)
+    0002: 118..141: (3, 52)
+    0003: 141..165: (3, 27)
+    0004: 165..188: (3, 52)

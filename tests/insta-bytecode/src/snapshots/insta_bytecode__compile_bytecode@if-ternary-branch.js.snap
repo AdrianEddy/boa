@@ -31,10 +31,11 @@ Location     Handler      Opcode                            Operands
   0000b7                    StoreInt8                         value:3, dst:r01
   0000bd                    SetName                           src:r01, binding_index:2
   0000c6                    Jump                              address:0000cb
-  0000cb                    GetName                           dst:r01, binding_index:2
-  0000d4                    SetAccumulator                    src:r01
-  0000d9                    CheckReturn                       
-  0000da                    Return                            
+  0000cb                    StoreUndefined                    dst:r01
+  0000d0                    GetName                           dst:r01, binding_index:2
+  0000d9                    SetAccumulator                    src:r01
+  0000de                    CheckReturn                       
+  0000df                    Return                            
 
 Register Count: 4, Flags: CodeBlockFlags(HAS_PROTOTYPE_PROPERTY)
 Constants:

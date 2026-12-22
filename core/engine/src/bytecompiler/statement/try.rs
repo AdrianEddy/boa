@@ -3,9 +3,8 @@ use crate::{
     vm::{CallFrame, opcode::BindingOpcode},
 };
 use boa_ast::{
-    Statement, StatementListItem,
     declaration::Binding,
-    statement::{Block, Catch, Finally, Try},
+    statement::{Catch, Finally, Try},
 };
 
 enum TryVariant<'a> {
@@ -25,7 +24,8 @@ impl TryVariant<'_> {
 
 impl ByteCompiler<'_> {
     /// Compile try statement.
-    pub(crate) fn compile_try(&mut self, t: &Try, use_expr: bool) {
+    pub(crate) fn compile_try(&mut self, t: &Try) {
+        self.reset_completion_value();
         let variant = match (t.catch(), t.finally()) {
             (Some(catch), Some(finally)) => {
                 let finally_re_throw = self.register_allocator.alloc();
@@ -34,11 +34,7 @@ impl ByteCompiler<'_> {
                 self.bytecode.emit_store_true(finally_re_throw.variable());
                 self.bytecode.emit_store_zero(finally_jump_index.variable());
 
-                self.push_try_with_finally_control_info(
-                    &finally_re_throw,
-                    &finally_jump_index,
-                    use_expr,
-                );
+                self.push_try_with_finally_control_info(&finally_re_throw, &finally_jump_index);
                 TryVariant::CatchFinally((catch, finally, finally_re_throw, finally_jump_index))
             }
             (Some(catch), None) => TryVariant::Catch(catch),
@@ -49,11 +45,7 @@ impl ByteCompiler<'_> {
                 self.bytecode.emit_store_true(finally_re_throw.variable());
                 self.bytecode.emit_store_zero(finally_jump_index.variable());
 
-                self.push_try_with_finally_control_info(
-                    &finally_re_throw,
-                    &finally_jump_index,
-                    use_expr,
-                );
+                self.push_try_with_finally_control_info(&finally_re_throw, &finally_jump_index);
                 TryVariant::Finally((finally, finally_re_throw, finally_jump_index))
             }
             (None, None) => unreachable!("try statement must have either catch or finally"),
@@ -62,7 +54,7 @@ impl ByteCompiler<'_> {
         let try_handler = self.push_handler();
 
         // Compile try block
-        self.compile_block(t.block(), use_expr);
+        self.compile_block(t.block());
 
         if let Some((finally_re_throw, _)) = variant.finally_re_throw_register() {
             self.bytecode.emit_store_false(finally_re_throw.variable());
@@ -76,7 +68,7 @@ impl ByteCompiler<'_> {
             TryVariant::Catch(c) => {
                 let error = self.register_allocator.alloc();
                 self.bytecode.emit_exception(error.variable());
-                self.compile_catch_stmt(c, &error, use_expr);
+                self.compile_catch_stmt(c, &error);
                 self.register_allocator.dealloc(error);
                 self.patch_jump(finally);
             }
@@ -84,7 +76,7 @@ impl ByteCompiler<'_> {
                 let catch_handler = self.push_handler();
                 let error = self.register_allocator.alloc();
                 self.bytecode.emit_exception(error.variable());
-                self.compile_catch_stmt(c, &error, use_expr);
+                self.compile_catch_stmt(c, &error);
                 self.bytecode.emit_store_false(finally_re_throw.variable());
 
                 let no_throw = self.jump();
@@ -180,7 +172,7 @@ impl ByteCompiler<'_> {
         }
     }
 
-    pub(crate) fn compile_catch_stmt(&mut self, catch: &Catch, error: &Register, use_expr: bool) {
+    pub(crate) fn compile_catch_stmt(&mut self, catch: &Catch, error: &Register) {
         let outer_scope = self.push_declarative_scope(Some(catch.scope()));
 
         if let Some(binding) = catch.parameter() {
@@ -195,46 +187,47 @@ impl ByteCompiler<'_> {
             }
         }
 
-        self.compile_catch_finally_block(catch.block(), use_expr);
+        // What the `try` block's statements were worth is lost with its exception.
+        self.reset_completion_value();
+        self.compile_block(catch.block());
 
         self.pop_declarative_scope(outer_scope);
     }
 
     pub(crate) fn compile_finally_stmt(&mut self, finally: &Finally) {
-        // TODO: We could probably remove the Get/SetAccumulatorFromStack if we check that there is no break/continues statements.
-        let value = self.register_allocator.alloc();
-        self.bytecode
-            .emit_set_register_from_accumulator(value.variable());
-        self.compile_catch_finally_block(finally.block(), false);
-        self.bytecode.emit_set_accumulator(value.variable());
-        self.register_allocator.dealloc(value);
-    }
+        // The value of a generator's `return(value)` waits for the block in the return value slot, which every call,
+        // `yield` and `await` of the block uses; a jump out of the block drops it.
+        let returned = if self.is_generator() {
+            let returned = self.register_allocator.alloc();
+            self.bytecode
+                .emit_set_register_from_accumulator(returned.variable());
+            self.bytecode
+                .emit_set_accumulator(CallFrame::undefined_register().variable());
+            Some(returned)
+        } else {
+            None
+        };
 
-    /// Compile a catch or finally block.
-    ///
-    /// If the block contains a break or continue as the first statement,
-    /// the return value is set to undefined.
-    /// See the [ECMAScript reference][spec] for more information.
-    ///
-    /// [spec]: https://tc39.es/ecma262/#sec-try-statement-runtime-semantics-evaluation
-    fn compile_catch_finally_block(&mut self, block: &Block, use_expr: bool) {
-        let mut b = block;
+        if let Some(value) = self.completion_value.take() {
+            // The block's own completion value counts only where a jump leaves the block.
+            let before = self.register_allocator.alloc();
+            self.bytecode.emit_move(before.variable(), value.variable());
+            self.bytecode.emit_store_undefined(value.variable());
+            self.completion_value = Some(value);
 
-        while let Some(statement) = b.statement_list().first() {
-            match statement {
-                StatementListItem::Statement(statement) => match statement.as_ref() {
-                    Statement::Break(_) | Statement::Continue(_) => {
-                        self.bytecode
-                            .emit_set_accumulator(CallFrame::undefined_register().variable());
-                        break;
-                    }
-                    Statement::Block(block) => b = block,
-                    _ => break,
-                },
-                StatementListItem::Declaration(_) => break,
+            self.compile_block(finally.block());
+
+            if let Some(value) = &self.completion_value {
+                self.bytecode.emit_move(value.variable(), before.variable());
             }
+            self.register_allocator.dealloc(before);
+        } else {
+            self.compile_block(finally.block());
         }
 
-        self.compile_block(block, use_expr);
+        if let Some(returned) = returned {
+            self.bytecode.emit_set_accumulator(returned.variable());
+            self.register_allocator.dealloc(returned);
+        }
     }
 }

@@ -3,7 +3,8 @@ use boa_ast::statement::With;
 
 impl ByteCompiler<'_> {
     /// Compile a [`With`] `boa_ast` node
-    pub(crate) fn compile_with(&mut self, with: &With, use_expr: bool) {
+    pub(crate) fn compile_with(&mut self, with: &With) {
+        self.reset_completion_value();
         let object = self.register_allocator.alloc();
         self.compile_expr(with.expression(), &object);
 
@@ -15,7 +16,7 @@ impl ByteCompiler<'_> {
 
         let in_with = self.in_with;
         self.in_with = true;
-        self.compile_stmt(with.statement(), use_expr, true);
+        self.compile_stmt(with.statement());
         self.in_with = in_with;
 
         self.pop_scope();

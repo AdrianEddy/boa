@@ -12,7 +12,7 @@ Location     Handler      Opcode                            Operands
   000019                    Jump                              address:000028
   00001e                    IncrementLoopIteration            
   00001f                    Inc                               src:r02, dst:r02
-  000028                    JumpIfNotLessThan                 lhs:r02, rhs:r03, address:000147
+  000028                    JumpIfNotLessThan                 lhs:r02, rhs:r03, address:00013d
   000035                    StoreTrue                         dst:r04
   00003a                    StoreZero                         dst:r05
   00003f    > 0: 0000aa     StoreInt8                         value:2, dst:r07
@@ -34,29 +34,28 @@ Location     Handler      Opcode                            Operands
   0000aa    > 1: 0000b9     Exception                         dst:r06
   0000af      1: 0000b9     StoreTrue                         dst:r04
   0000b4    < 1: 0000b9     Jump                              address:0000b9
-  0000b9                    SetRegisterFromAccumulator        dst:r07
-  0000be                    GetName                           dst:r08, binding_index:0
-  0000c7                    Move                              src:r02, dst:r09
-  0000d0                    Add                               lhs:r08, rhs:r09, dst:r08
-  0000dd                    SetName                           src:r08, binding_index:0
-  0000e6                    SetAccumulator                    src:r07
-  0000eb                    JumpIfFalse                       value:r04, address:0000f9
-  0000f4                    Throw                             src:r06
-  0000f9                    JumpTable                         index:5, jump_table:(00011d, 000113, 000118)
-  00010e                    Jump                              address:00011d
-  000113                    Jump                              address:00001e
-  000118                    Jump                              address:000147
-  00011d                    GetName                           dst:r04, binding_index:0
-  000126                    StoreInt8                         value:100, dst:r05
-  00012c                    Add                               lhs:r04, rhs:r05, dst:r04
-  000139                    SetName                           src:r04, binding_index:0
-  000142                    Jump                              address:00001e
-  000147                    GetName                           dst:r03, binding_index:0
-  000150                    SetAccumulator                    src:r03
-  000155                    CheckReturn                       
-  000156                    Return                            
+  0000b9                    GetName                           dst:r07, binding_index:0
+  0000c2                    Move                              src:r02, dst:r08
+  0000cb                    Add                               lhs:r07, rhs:r08, dst:r07
+  0000d8                    SetName                           src:r07, binding_index:0
+  0000e1                    JumpIfFalse                       value:r04, address:0000ef
+  0000ea                    Throw                             src:r06
+  0000ef                    JumpTable                         index:5, jump_table:(000113, 000109, 00010e)
+  000104                    Jump                              address:000113
+  000109                    Jump                              address:00001e
+  00010e                    Jump                              address:00013d
+  000113                    GetName                           dst:r04, binding_index:0
+  00011c                    StoreInt8                         value:100, dst:r05
+  000122                    Add                               lhs:r04, rhs:r05, dst:r04
+  00012f                    SetName                           src:r04, binding_index:0
+  000138                    Jump                              address:00001e
+  00013d                    StoreUndefined                    dst:r03
+  000142                    GetName                           dst:r03, binding_index:0
+  00014b                    SetAccumulator                    src:r03
+  000150                    CheckReturn                       
+  000151                    Return                            
 
-Register Count: 10, Flags: CodeBlockFlags(HAS_PROTOTYPE_PROPERTY)
+Register Count: 9, Flags: CodeBlockFlags(HAS_PROTOTYPE_PROPERTY)
 Constants:
     0000: [STRING] "total"
 Bindings:
@@ -65,6 +64,6 @@ Handlers:
     0000: Range: [00003f, 0000aa): Handler: 0000aa, Environment: 00
     0001: Range: [0000aa, 0000b9): Handler: 0000b9, Environment: 00
 Source Map:
-    0000: 31..190: (7, 24)
-    0001: 190..285: (12, 5)
-    0002: 285..322: (14, 3)
+    0000: 31..185: (7, 24)
+    0001: 185..275: (12, 5)
+    0002: 275..312: (14, 3)
