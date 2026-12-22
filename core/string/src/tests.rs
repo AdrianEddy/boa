@@ -565,3 +565,27 @@ fn starts_with_and_ends_with_basic() {
     assert!(!basic.starts_with(end_needle));
     assert!(basic.ends_with(end_needle));
 }
+
+#[test]
+fn equality_with_a_rust_string() {
+    for text in ["", "abc", "caf\u{e9}", "\u{142}\u{f3}d\u{17a}", "\u{1F600}"] {
+        let string = JsString::from(text);
+        assert!(string == text, "{text:?}");
+        // A longer text with the same start is another one, whichever is the longer.
+        for more in ["d", "\u{e9}", "\u{17c}"] {
+            let longer = format!("{text}{more}");
+            assert!(string != longer.as_str(), "{text:?} and {longer:?}");
+            let string = JsString::from(longer.as_str());
+            assert!(string != text, "{longer:?} and {text:?}");
+        }
+    }
+    // However it is stored.
+    assert_eq!(JsStr::latin1(b"abc"), "abc");
+    assert_eq!(JsStr::latin1(b"caf\xe9"), "caf\u{e9}");
+    assert_eq!(JsStr::utf16(&[0x61, 0x62]), "ab");
+    assert!(JsStr::utf16(&[0x61, 0x62]) != "a");
+    assert!(JsStr::utf16(&[0x61]) != "ab");
+    // The bytes of the UTF-8 text, each taken for a character.
+    assert!(JsStr::latin1(b"caf\xc3\xa9") != "caf\u{e9}");
+    assert!(JsStr::utf16(&[0xD83D]) != "\u{FFFD}");
+}

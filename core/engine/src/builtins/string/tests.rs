@@ -992,3 +992,12 @@ fn normalize_keeps_unpaired_surrogates() {
         TestAction::assert(r#""\ud83d".normalize() === "\ud83d""#),
     ]);
 }
+
+#[test]
+fn normalize_takes_no_other_form() {
+    for form in ["", "nfc", "NFC\\u0100", "NFD\\ud83d"] {
+        run_test_actions([TestAction::assert(format!(
+            r#"try {{ "a".normalize("{form}"); false }} catch (e) {{ e instanceof RangeError }}"#
+        ))]);
+    }
+}
