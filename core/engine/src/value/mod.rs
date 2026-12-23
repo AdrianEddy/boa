@@ -7,7 +7,7 @@ use num_integer::Integer;
 use num_traits::{ToPrimitive, Zero};
 use std::{ops::Sub, sync::LazyLock};
 
-use boa_gc::{Finalize, Trace};
+use boa_gc::{Finalize, StrongHandle, Trace};
 #[doc(inline)]
 pub use boa_macros::TryFromJs;
 pub use boa_macros::TryIntoJs;
@@ -116,6 +116,10 @@ pub use boa_macros::js_value;
 /// ```
 #[derive(Finalize, Debug, Clone, Trace)]
 pub struct JsValue(inner::InnerValue);
+
+// SAFETY: An object is the only value with a handle. Tracing it makes another handle to the object and
+// drops it again. No value has a destructor that calls user code.
+unsafe impl StrongHandle for JsValue {}
 
 impl JsValue {
     /// Create a new [`JsValue`] from an inner value.

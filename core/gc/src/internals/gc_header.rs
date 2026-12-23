@@ -62,6 +62,17 @@ impl GcHeader {
         }
     }
 
+    /// Decrements [`GcHeader`]'s non-roots count.
+    pub(crate) fn dec_non_root_count(&self) {
+        debug_assert!(
+            self.non_root_count() > 0,
+            "the handle was not counted as a non-root"
+        );
+        if self.non_root_count() > 0 {
+            self.non_root_count.set(self.non_root_count.get() - 1);
+        }
+    }
+
     /// Decreases [`GcHeader`]'s current non-roots count.
     pub(crate) fn reset_non_root_count(&self) {
         self.non_root_count

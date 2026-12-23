@@ -1,7 +1,7 @@
 use crate::{
     Allocator, Ephemeron, GcErasedPointer, Tracer, WeakGc, custom_trace, finalizer_safe,
     internals::{EphemeronBox, GcBox, VTable},
-    trace::{Finalize, Trace},
+    trace::{Finalize, StrongHandle, Trace},
 };
 use std::{
     any::TypeId,
@@ -342,6 +342,9 @@ unsafe impl<T: Trace + ?Sized> Trace for Gc<T> {
         Finalize::finalize(self);
     }
 }
+
+// SAFETY: Tracing a `Gc` enqueues its node, and dropping it only counts it down.
+unsafe impl<T: Trace + ?Sized> StrongHandle for Gc<T> {}
 
 impl<T: Trace + ?Sized> Clone for Gc<T> {
     fn clone(&self) -> Self {

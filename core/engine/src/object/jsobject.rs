@@ -20,7 +20,7 @@ use crate::{
     property::{PropertyDescriptor, PropertyKey},
     value::PreferredType,
 };
-use boa_gc::{self, Finalize, Gc, GcRef, GcRefCell, GcRefMut, Trace};
+use boa_gc::{self, Finalize, Gc, GcRef, GcRefCell, GcRefMut, StrongHandle, Trace};
 use core::ptr::fn_addr_eq;
 use std::collections::HashSet;
 use std::{
@@ -62,6 +62,9 @@ impl JsData for ErasedObjectData {}
 pub struct JsObject<T: NativeObject = ErasedObjectData> {
     inner: Gc<VTableObject<T>>,
 }
+
+// SAFETY: The object is nothing but its handle.
+unsafe impl<T: NativeObject> StrongHandle for JsObject<T> {}
 
 impl<T: NativeObject> Clone for JsObject<T> {
     fn clone(&self) -> Self {

@@ -31,9 +31,10 @@ use std::{
     mem,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     ptr::NonNull,
+    rc::{Rc, Weak},
 };
 
-pub use crate::trace::{Finalize, Trace, Tracer};
+pub use crate::trace::{Finalize, MarkHook, StrongHandle, Trace, Tracer};
 pub use boa_macros::{Finalize, Trace};
 pub use cell::{GcRef, GcRefCell, GcRefMut};
 pub use internals::GcBox;
@@ -50,6 +51,7 @@ thread_local!(static BOA_GC: RefCell<BoaGc> = RefCell::new( BoaGc {
     strongs: Vec::default(),
     weaks: Vec::default(),
     weak_maps: Vec::default(),
+    mark_hooks: Vec::default(),
 }));
 
 #[derive(Debug, Clone, Copy)]
@@ -86,6 +88,7 @@ struct BoaGc {
     strongs: Vec<GcErasedPointer>,
     weaks: Vec<EphemeronPointer>,
     weak_maps: Vec<ErasedWeakMapBoxPointer>,
+    mark_hooks: Vec<Weak<dyn MarkHook>>,
 }
 
 impl Drop for BoaGc {
@@ -283,7 +286,7 @@ impl FirstPanic {
 ///
 /// Mark -> Finalize -> Mark -> Sweep
 ///
-/// 1. Mark nodes as reachable.
+/// 1. Mark nodes as reachable, and then the ones that a [`MarkHook`] keeps.
 /// 2. Finalize the unreachable nodes.
 /// 3. Mark again because `Finalize::finalize` can potentially resurrect dead nodes.
 /// 4. Sweep and drop all dead nodes.
@@ -298,7 +301,7 @@ impl FirstPanic {
 /// panics, the panic only leaves the collector once the heap is consistent. Otherwise the next
 /// collection would free reachable nodes or access freed ones.
 ///
-/// - A panic in the first mark abandons the collection.
+/// - A panic in the first mark or in a [`MarkHook`] abandons the collection.
 /// - A panic in a finalizer or in a destructor continues after the collection has completed. If a
 ///   finalizer panics before all the handles of its node are finalized and the node is swept like
 ///   that, the nodes behind the others that outlive it stay in the heap for good.
@@ -314,7 +317,24 @@ impl Collector {
     /// Run a collection on the full heap.
     fn collect(gc: &mut BoaGc) {
         gc.runtime.collections += 1;
+        gc.mark_hooks.retain(|hook| hook.strong_count() > 0);
 
+        // The hosts live until the end of the collection. If the sweep dropped one with its last owner,
+        // the handles that it still has wouldn't be counted down.
+        let mark_hooks: Vec<_> = gc.mark_hooks.iter().filter_map(Weak::upgrade).collect();
+        let mut first_panic = FirstPanic::default();
+        first_panic.catch(|| Self::collect_with_hooks(gc, &mark_hooks));
+
+        // The destructor of a host is user code too.
+        for hook in mark_hooks {
+            first_panic.catch(|| drop(hook));
+        }
+
+        first_panic.resume();
+    }
+
+    /// Run a collection on the full heap and call the hooks in it.
+    fn collect_with_hooks(gc: &mut BoaGc, mark_hooks: &[Rc<dyn MarkHook>]) {
         let abandon_on_unwind = AbandonOnUnwind {
             strongs: &gc.strongs,
             weaks: &gc.weaks,
@@ -324,7 +344,18 @@ impl Collector {
 
         let mut tracer = Tracer::new();
 
-        let unreachables = Self::mark_heap(&mut tracer, &gc.strongs, &gc.weaks, &gc.weak_maps);
+        let unreachables = Self::mark_heap(
+            &mut tracer,
+            &gc.strongs,
+            &gc.weaks,
+            &gc.weak_maps,
+            mark_hooks,
+        );
+
+        for hook in mark_hooks {
+            // SAFETY: The first mark is complete, and nothing is finalized or dropped yet.
+            unsafe { hook.release(&mut tracer) };
+        }
 
         assert!(tracer.is_empty(), "The queue should be empty");
 
@@ -340,8 +371,10 @@ impl Collector {
             let abort_on_unwind = AbortOnUnwind;
 
             // Reuse the tracer's already allocated capacity.
+            // The hooks aren't called again: what they kept is still marked, and the handles of a
+            // node that they would keep now are no longer counted.
             let _final_unreachables =
-                Self::mark_heap(&mut tracer, &gc.strongs, &gc.weaks, &gc.weak_maps);
+                Self::mark_heap(&mut tracer, &gc.strongs, &gc.weaks, &gc.weak_maps, &[]);
 
             mem::forget(abort_on_unwind);
         }
@@ -408,6 +441,7 @@ impl Collector {
         strongs: &[GcErasedPointer],
         weaks: &[EphemeronPointer],
         weak_maps: &[ErasedWeakMapBoxPointer],
+        mark_hooks: &[Rc<dyn MarkHook>],
     ) -> Unreachables {
         // Walk the list, tracing and marking the nodes
         let mut strong_dead = Vec::new();
@@ -431,8 +465,8 @@ impl Collector {
             }
         }
 
-        // 0.1. Early return if there are no ephemerons in the GC
-        if weaks.is_empty() {
+        // 0.1. Early return if there are no ephemerons in the GC and no hooks
+        if weaks.is_empty() && mark_hooks.is_empty() {
             strong_dead.retain_mut(|node| {
                 // SAFETY: node must be valid as this phase cannot drop any node.
                 unsafe { !node.as_ref().is_marked() }
@@ -484,6 +518,10 @@ impl Collector {
         // 3. Iterate through all pending ephemerons, removing the ones which have been successfully
         // traced. If there are no changes in the pending ephemerons list, it means that there are no
         // more reachable ephemerons from the remaining ephemeron values.
+        //
+        // Everything that is reachable is marked then. The hooks are called once at that point, and
+        // the iteration goes on, since the keys of more ephemerons can be marked now.
+        let mut hooks_called = mark_hooks.is_empty();
         let mut previous_len = pending_ephemerons.len();
         loop {
             pending_ephemerons.retain_mut(|eph| {
@@ -501,7 +539,20 @@ impl Collector {
             });
 
             if previous_len == pending_ephemerons.len() {
-                break;
+                if hooks_called {
+                    break;
+                }
+                hooks_called = true;
+
+                for hook in mark_hooks {
+                    // SAFETY: Everything reachable is marked, and nothing is finalized or dropped yet.
+                    unsafe { hook.keep(tracer) };
+                }
+
+                // SAFETY: all nodes must be valid as this phase cannot drop any node.
+                unsafe {
+                    tracer.trace_until_empty();
+                }
             }
 
             previous_len = pending_ephemerons.len();
@@ -647,9 +698,9 @@ impl Collector {
 ///
 /// # Panics
 ///
-/// Continues a panic of a [`Trace`] or [`Finalize`] implementation, or of the destructor of a
-/// collected value, after which the heap can still be used. If several of them panic, the first
-/// panic continues.
+/// Continues a panic of a [`Trace`] or [`Finalize`] implementation, of a [`MarkHook`], or of the
+/// destructor of a collected value or of a host that ends in the collection, after which the heap can
+/// still be used. If several of them panic, the first panic continues.
 ///
 /// If the finalizer of a node panics before all the handles of the node are finalized, the others are
 /// not counted down. Once the node is freed like that, nothing does it any more: a node that they
@@ -664,6 +715,25 @@ pub fn force_collect() {
 
         if gc.runtime.bytes_allocated > 0 {
             Collector::collect(&mut gc);
+        }
+    });
+}
+
+/// Adds the hook of a host, which every collection on this thread calls for as long as the host lives.
+///
+/// Adding the same host again has no effect.
+///
+/// # Panics
+///
+/// Panics during a collection.
+pub fn add_mark_hook<H: MarkHook + 'static>(host: &Rc<H>) {
+    let host: Rc<dyn MarkHook> = host.clone();
+    let hook = Rc::downgrade(&host);
+
+    BOA_GC.with(|current| {
+        let hooks = &mut current.borrow_mut().mark_hooks;
+        if !hooks.iter().any(|known| known.ptr_eq(&hook)) {
+            hooks.push(hook);
         }
     });
 }

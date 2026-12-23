@@ -3,6 +3,7 @@ use crate::BOA_GC;
 mod allocation;
 mod cell;
 mod erased;
+mod mark_hook;
 mod std_types;
 mod unwind;
 mod weak;
