@@ -503,6 +503,26 @@ fn abandoned_iterators_release_lock_after_collection() {
 }
 
 #[test]
+fn suspended_iterator_keeps_its_lock_while_others_end() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            const map = new Map([[1, 1], [2, 2], [3, 3]]);
+            const iterator = map.keys();
+            iterator.next();
+            map.keys().next();
+            [...map.keys()];
+        "#}),
+        TestAction::inspect_context(|_| boa_gc::force_collect()),
+        TestAction::run(indoc! {r#"
+            map.delete(1);
+            map.delete(2);
+            map.set(4, 4);
+        "#}),
+        TestAction::assert("[...iterator].join() === '3,4'"),
+    ]);
+}
+
+#[test]
 fn for_each_throw_compacts_on_next_mutation() {
     run_test_actions([
         TestAction::run(indoc! {r#"

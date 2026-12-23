@@ -545,6 +545,26 @@ fn iterator_lock_finalized_while_set_borrowed() {
 }
 
 #[test]
+fn suspended_iterator_keeps_its_lock_while_others_end() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            const set = new Set([1, 2, 3]);
+            const iterator = set.values();
+            iterator.next();
+            set.values().next();
+            [...set.values()];
+        "#}),
+        TestAction::inspect_context(|_| boa_gc::force_collect()),
+        TestAction::run(indoc! {r#"
+            set.delete(1);
+            set.delete(2);
+            set.add(4);
+        "#}),
+        TestAction::assert("[...iterator].join() === '3,4'"),
+    ]);
+}
+
+#[test]
 fn for_each_throw_compacts_on_next_mutation() {
     run_test_actions([
         TestAction::run(indoc! {r#"
