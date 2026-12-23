@@ -1,12 +1,13 @@
 use crate::{
-    JsNativeErrorKind, JsValue, TestAction,
+    Context, JsArgs, JsNativeErrorKind, JsValue, TestAction,
     error::JsNativeError,
     js_string,
     native_function::NativeFunction,
-    object::{FunctionObjectBuilder, JsObject},
+    object::{FunctionObjectBuilder, JsObject, builtins::JsArray},
     property::{Attribute, PropertyDescriptor},
     run_test_actions,
 };
+use boa_gc::{Gc, GcRefCell, WeakGc};
 use boa_macros::js_str;
 use indoc::indoc;
 
@@ -177,6 +178,190 @@ fn closure_capture_clone() {
         }),
         TestAction::assert_eq("closure()", js_str!("Hello world!")),
     ]);
+}
+
+/// Registers `made`. A call returns `[this, argument]`. `new` stores its `new.target` in `target`,
+/// collects the garbage, and returns its argument, throws a `RangeError` for the argument "throw", or
+/// returns what only its captures hold for the argument "kept".
+fn register_function_with_construct() -> TestAction {
+    TestAction::inspect_context(|ctx| {
+        let call = NativeFunction::from_fn_ptr(|this, args, ctx| {
+            let argument = args.get_or_undefined(0).clone();
+            Ok(JsArray::from_iter([this.clone(), argument], ctx).into())
+        });
+        let kept = JsObject::with_object_proto(ctx.intrinsics());
+        kept.create_data_property_or_throw(js_string!("n"), 7, ctx)
+            .unwrap();
+        let construct = NativeFunction::from_copy_closure_with_captures(
+            |new_target, args, kept: &JsObject, ctx| {
+                let target = js_string!("target");
+                ctx.global_object()
+                    .set(target, new_target.clone(), true, ctx)?;
+                boa_gc::force_collect();
+                let argument = args.get_or_undefined(0);
+                match argument.as_string() {
+                    Some(text) if text == js_str!("throw") => Err(JsNativeError::range()
+                        .with_message("the constructor threw")
+                        .into()),
+                    Some(text) if text == js_str!("kept") => Ok(kept.clone().into()),
+                    _ => Ok(argument.clone()),
+                }
+            },
+            kept,
+        );
+        let made = FunctionObjectBuilder::new(ctx.realm(), call)
+            .construct(construct)
+            .name(js_str!("made"))
+            .length(1)
+            .build();
+        ctx.register_global_property(js_str!("made"), made, Attribute::all())
+            .unwrap();
+        ctx.register_global_property(js_str!("target"), JsValue::undefined(), Attribute::all())
+            .unwrap();
+    })
+}
+
+#[test]
+fn native_function_with_construct_is_called_with_its_this() {
+    run_test_actions([
+        register_function_with_construct(),
+        TestAction::assert("const holder = { made }; holder.made(1)[0] === holder"),
+        TestAction::assert("made(1)[0] === undefined && made(1)[1] === 1"),
+        TestAction::assert("made.call('receiver')[0] === 'receiver'"),
+        TestAction::assert("made.bind(holder)(2)[0] === holder"),
+        TestAction::assert("[3].map(made, holder)[0][0] === holder"),
+        TestAction::assert("target === undefined"),
+    ]);
+}
+
+#[test]
+fn native_function_with_construct_constructs() {
+    run_test_actions([
+        register_function_with_construct(),
+        // No `prototype` yet: `Object.prototype` stands in.
+        TestAction::assert("Object.getPrototypeOf(new made()) === Object.prototype"),
+        TestAction::assert("target === made"),
+        TestAction::run("made.prototype = { kind: 'k', constructor: made }"),
+        TestAction::assert("new made() instanceof made && new made().kind === 'k'"),
+        // An object is the result, a primitive isn't.
+        TestAction::assert("const own = []; new made(own) === own"),
+        TestAction::assert("typeof new made(5) === 'object' && new made(5).kind === 'k'"),
+        TestAction::assert("new made('kept').n === 7"),
+        TestAction::assert_native_error(
+            "new made('throw')",
+            JsNativeErrorKind::Range,
+            "the constructor threw",
+        ),
+        TestAction::assert("made(1)[1] === 1"),
+    ]);
+}
+
+/// The `prototype` is read once, after `construct`, and only for an object to be made.
+#[test]
+fn native_function_with_construct_reads_the_prototype_last() {
+    run_test_actions([
+        register_function_with_construct(),
+        TestAction::run(indoc! {r#"
+                const proto = {}, own = {}, read = [];
+                Object.defineProperty(made, "prototype", {
+                    get() { read.push(target === made); return proto; }
+                });
+            "#}),
+        TestAction::assert("new made(own) === own"),
+        TestAction::assert_native_error(
+            "new made('throw')",
+            JsNativeErrorKind::Range,
+            "the constructor threw",
+        ),
+        TestAction::assert("read.length === 0"),
+        TestAction::run("target = undefined"),
+        TestAction::assert("Object.getPrototypeOf(new made(5)) === proto"),
+        TestAction::assert("read.join() === 'true'"),
+    ]);
+}
+
+#[test]
+fn native_function_with_construct_gets_the_new_target() {
+    run_test_actions([
+        register_function_with_construct(),
+        TestAction::run(indoc! {r#"
+                made.prototype = { kind: "k" };
+                class Sub extends made {
+                    constructor() {
+                        super(5);
+                        this.own = this.kind;
+                    }
+                    twice() { return this.own + this.own; }
+                }
+                function Other() {}
+            "#}),
+        TestAction::assert("new Sub() instanceof Sub && new Sub() instanceof made"),
+        TestAction::assert("new Sub().twice() === 'kk' && target === Sub"),
+        TestAction::assert("Reflect.construct(made, [], Other) instanceof Other"),
+        TestAction::assert("target === Other"),
+        TestAction::assert("const bound = made.bind(null, 'kept'); new bound().n === 7"),
+        TestAction::assert("target === made"),
+        TestAction::assert("new (made.bind(null))() instanceof made.bind(null)"),
+    ]);
+}
+
+#[test]
+fn native_function_takes_the_later_of_constructor_and_construct() {
+    run_test_actions([
+        TestAction::inspect_context(|ctx| {
+            let call = NativeFunction::from_fn_ptr(|this, _, ctx| {
+                Ok(JsArray::from_iter([js_string!("call").into(), this.clone()], ctx).into())
+            });
+            let construct = NativeFunction::from_fn_ptr(|this, _, ctx| {
+                Ok(JsArray::from_iter([js_string!("construct").into(), this.clone()], ctx).into())
+            });
+            let realm = ctx.realm().clone();
+            let builder = || FunctionObjectBuilder::new(&realm, call.clone());
+            let own = builder().constructor(true).construct(construct.clone());
+            let shared = builder().construct(construct.clone()).constructor(true);
+            let none = builder().construct(construct.clone()).constructor(false);
+            let again = builder().constructor(false).construct(construct.clone());
+            for (name, function) in [
+                (js_str!("own"), own),
+                (js_str!("shared"), shared),
+                (js_str!("none"), none),
+                (js_str!("again"), again),
+            ] {
+                ctx.register_global_property(name, function.build(), Attribute::all())
+                    .unwrap();
+            }
+        }),
+        TestAction::run(indoc! {r#"
+                const holder = { own, shared, none, again };
+                const is = (result, name, value) => result[0] === name && result[1] === value;
+            "#}),
+        TestAction::assert("is(new own(), 'construct', own) && is(holder.own(), 'call', holder)"),
+        TestAction::assert("is(new again(), 'construct', again)"),
+        TestAction::assert("is(holder.again(), 'call', holder)"),
+        TestAction::assert("is(new shared(), 'call', shared)"),
+        TestAction::assert("is(holder.shared(), 'call', undefined)"),
+        TestAction::assert("is(holder.none(), 'call', holder)"),
+        TestAction::assert_native_error("new none()", JsNativeErrorKind::Type, "not a constructor"),
+    ]);
+}
+
+/// The captures of `construct` hold the function: the collector sees the cycle.
+#[test]
+fn native_function_with_construct_is_collected() {
+    let context = &mut Context::default();
+    let own = Gc::new(GcRefCell::new(None::<JsObject>));
+    let weak = WeakGc::new(&own);
+    let function = || NativeFunction::from_fn_ptr(|_, _, _| Ok(JsValue::undefined()));
+    let made = FunctionObjectBuilder::new(context.realm(), function())
+        .construct(NativeFunction::from_copy_closure_with_captures(
+            |_, _, _, _| Ok(JsValue::undefined()),
+            own.clone(),
+        ))
+        .build();
+    *own.borrow_mut() = Some(made.into());
+    drop(own);
+    boa_gc::force_collect();
+    assert!(weak.upgrade().is_none());
 }
 
 #[test]

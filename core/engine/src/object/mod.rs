@@ -389,6 +389,7 @@ pub struct FunctionObjectBuilder<'realm> {
     realm: &'realm Realm,
     function: NativeFunction,
     constructor: Option<ConstructorKind>,
+    construct: Option<NativeFunction>,
     name: JsString,
     length: usize,
 }
@@ -402,6 +403,7 @@ impl<'realm> FunctionObjectBuilder<'realm> {
             realm,
             function,
             constructor: None,
+            construct: None,
             name: js_string!(),
             length: 0,
         }
@@ -434,9 +436,33 @@ impl<'realm> FunctionObjectBuilder<'realm> {
     /// Specify whether the object function object can be called with `new` keyword.
     ///
     /// The default is `false`.
+    ///
+    /// With `true`, the one native function runs for both. Its `this` is the `new.target` of a
+    /// construction and `undefined` in a call, whatever the call's own `this` is. See
+    /// [`construct`][Self::construct], which this replaces, for a function object that needs the
+    /// `this` of a call.
     #[must_use]
     pub fn constructor(mut self, yes: bool) -> Self {
         self.constructor = yes.then_some(ConstructorKind::Base);
+        self.construct = None;
+        self
+    }
+
+    /// Specify what `new` runs, which makes the function object a constructor.
+    ///
+    /// A call goes on running the function of the builder with the `this` it was called with.
+    /// `construct` gets the `new.target` as its `this`. If it returns an object, that is the result.
+    /// Otherwise the result is a new object, whose prototype is the `prototype` of the `new.target`,
+    /// or `%Object.prototype%` if that isn't an object. It is read after `construct` has run.
+    ///
+    /// The function object gets no `prototype` property from this. A class can extend it once it
+    /// has one that is an object or `null`.
+    ///
+    /// This replaces an earlier [`constructor`][Self::constructor], and a later one replaces this.
+    #[must_use]
+    pub fn construct(mut self, construct: NativeFunction) -> Self {
+        self.constructor = Some(ConstructorKind::Base);
+        self.construct = Some(construct);
         self
     }
 
@@ -448,6 +474,7 @@ impl<'realm> FunctionObjectBuilder<'realm> {
                 f: self.function,
                 name: self.name.clone(),
                 constructor: self.constructor,
+                construct: self.construct,
                 realm: Some(self.realm.clone()),
             },
             vec![self.length.into(), self.name.into()],
@@ -898,6 +925,7 @@ impl<'ctx> ConstructorBuilder<'ctx> {
                 f: self.function,
                 name: self.name.clone(),
                 constructor: self.kind,
+                construct: None,
                 realm: Some(self.context.realm().clone()),
             };
             let internal_methods = data.internal_methods();

@@ -80,6 +80,9 @@ pub struct NativeFunctionObject {
     /// The kind of the function constructor if it is a constructor.
     pub(crate) constructor: Option<ConstructorKind>,
 
+    /// What `[[Construct]]` runs, if it isn't `f`.
+    pub(crate) construct: Option<NativeFunction>,
+
     /// The [`Realm`] in which the function is defined, or `None` if the realm is uninitialized.
     pub(crate) realm: Option<Realm>,
 }
@@ -88,6 +91,7 @@ pub struct NativeFunctionObject {
 unsafe impl Trace for NativeFunctionObject {
     custom_trace!(this, mark, {
         mark(&this.f);
+        mark(&this.construct);
         mark(&this.realm);
     });
 }
@@ -337,15 +341,18 @@ pub(crate) fn native_function_call(
     context.check_runtime_limits()?;
     let this_function_object = obj.clone();
 
-    let NativeFunctionObject {
-        f: function,
-        name,
-        constructor,
-        realm,
-    } = obj
-        .downcast_ref::<NativeFunctionObject>()
-        .expect("the object should be a native function object")
-        .clone();
+    let (function, name, realm, this) = {
+        let data = obj
+            .downcast_ref::<NativeFunctionObject>()
+            .expect("the object should be a native function object");
+        // One function that runs for both tells a call from a construction by its `this`.
+        let this = if data.constructor.is_some() && data.construct.is_none() {
+            JsValue::undefined()
+        } else {
+            this
+        };
+        (data.f.clone(), data.name.clone(), data.realm.clone(), this)
+    };
 
     let pc = context.vm.frame().pc;
     let native_source_info = context.native_source_info();
@@ -359,12 +366,9 @@ pub(crate) fn native_function_call(
     context.swap_realm(&mut realm);
     context.vm.native_active_function = Some(this_function_object);
 
-    let result = if constructor.is_some() {
-        function.call(&JsValue::undefined(), &args, context)
-    } else {
-        function.call(&this, &args, context)
-    }
-    .map_err(|err| err.inject_realm(context.realm().clone()));
+    let result = function
+        .call(&this, &args, context)
+        .map_err(|err| err.inject_realm(context.realm().clone()));
 
     context.vm.native_active_function = None;
     context.swap_realm(&mut realm);
@@ -392,15 +396,17 @@ fn native_function_construct(
     context.check_runtime_limits()?;
     let this_function_object = obj.clone();
 
-    let NativeFunctionObject {
-        f: function,
-        name,
-        constructor,
-        realm,
-    } = obj
-        .downcast_ref::<NativeFunctionObject>()
-        .expect("the object should be a native function object")
-        .clone();
+    let (function, name, constructor, realm) = {
+        let data = obj
+            .downcast_ref::<NativeFunctionObject>()
+            .expect("the object should be a native function object");
+        (
+            data.construct.as_ref().unwrap_or(&data.f).clone(),
+            data.name.clone(),
+            data.constructor,
+            data.realm.clone(),
+        )
+    };
 
     let pc = context.vm.frame().pc;
     let native_source_info = context.native_source_info();
