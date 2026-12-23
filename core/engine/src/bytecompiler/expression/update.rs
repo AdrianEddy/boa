@@ -276,21 +276,30 @@ impl ByteCompiler<'_> {
                             receiver.variable(),
                             object.variable(),
                         );
+
+                        let value = compiler.register_allocator.alloc();
                         if increment {
-                            compiler.bytecode.emit_inc(dst.variable(), dst.variable());
+                            compiler.bytecode.emit_inc(value.variable(), dst.variable());
                         } else {
-                            compiler.bytecode.emit_dec(dst.variable(), dst.variable());
+                            compiler.bytecode.emit_dec(value.variable(), dst.variable());
                         }
+
                         compiler.bytecode.emit_set_property_by_value(
-                            dst.variable(),
+                            value.variable(),
                             key.variable(),
                             receiver.variable(),
                             object.variable(),
                         );
+                        if !post {
+                            compiler
+                                .bytecode
+                                .emit_move(dst.variable(), value.variable());
+                        }
 
                         compiler.register_allocator.dealloc(receiver);
                         compiler.register_allocator.dealloc(object);
                         compiler.register_allocator.dealloc(key);
+                        compiler.register_allocator.dealloc(value);
                     }
                 },
             },

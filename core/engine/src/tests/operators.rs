@@ -1,4 +1,4 @@
-use crate::{JsNativeErrorKind, JsValue, TestAction, run_test_actions};
+use crate::{JsNativeErrorKind, JsString, JsValue, TestAction, run_test_actions};
 use boa_macros::js_str;
 use indoc::indoc;
 
@@ -301,6 +301,27 @@ fn unary_steps_of_a_local() {
             js_str!("object"),
         ),
     ]);
+}
+
+/// A step of a property of `super`, by name and by key: before the operand it is worth the new value, after it the old one.
+#[test]
+fn unary_steps_of_a_super_property() {
+    const CLASSES: &str = "class A { get x() { return 4 } set x(v) { s += v + ' ' } } let s = '';";
+    for (step, value) in [
+        ("super.x++", "5 4"),
+        ("super['x']++", "5 4"),
+        ("super['x']--", "3 4"),
+        ("++super['x']", "5 5"),
+        ("--super['x']", "3 3"),
+        ("super[(s += 'k ', 'x')]++", "k 5 4"),
+    ] {
+        run_test_actions([TestAction::assert_eq(
+            format!(
+                "{CLASSES} class B extends A {{ m() {{ const v = {step}; return s + v }} }} new B().m()"
+            ),
+            JsString::from(value),
+        )]);
+    }
 }
 
 #[test]
