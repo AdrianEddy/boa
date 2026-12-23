@@ -118,7 +118,11 @@ impl NativeProperties for Named {
         Ok(true)
     }
 
-    fn are_listed(object: &JsObject<Self>, _: &mut Context) -> JsResult<bool> {
+    fn are_listed(object: &JsObject<Self>, context: &mut Context) -> JsResult<bool> {
+        assert!(
+            object.clone().upcast().is_extensible(context)?,
+            "asked for an object that has to list all"
+        );
         Ok(object.borrow().data().listed)
     }
 }
