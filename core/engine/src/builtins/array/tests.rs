@@ -969,6 +969,137 @@ fn at_with_an_index_below_all_integers() {
 }
 
 #[test]
+fn array_sort_contradictory_comparator() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+                // A comparator that answers -1, 0 or 1 without looking at its arguments, but in the
+                // same order on every run.
+                let state = 1;
+                function random() {
+                    state = (state * 48271) % 2147483647;
+                    return (state % 3) - 1;
+                }
+                // Whether both hold the same distinct items.
+                function isPermutation(sorted, items) {
+                    return sorted.length === items.length
+                        && new Set(sorted).size === items.length
+                        && items.every(item => sorted.includes(item));
+                }
+                const lengths = [21, 33, 64, 100, 1000];
+                const range = (length) => Array.from({ length }, (_, i) => i);
+            "#}),
+        TestAction::assert("lengths.every(n => isPermutation(range(n).sort(random), range(n)))"),
+        TestAction::assert(
+            "lengths.every(n => isPermutation(range(n).toSorted(random), range(n)))",
+        ),
+        TestAction::assert(
+            "lengths.every(n => isPermutation(Float64Array.from(range(n)).sort(random), range(n)))",
+        ),
+        TestAction::assert(indoc! {r#"
+                lengths.every(n => {
+                    const items = Float64Array.from(range(n));
+                    return isPermutation(items.toSorted(random), range(n)) && items.every((item, i) => item === i);
+                })
+            "#}),
+        // Items without a number compare equal to all others.
+        TestAction::assert(indoc! {r#"
+                lengths.every(n => {
+                    const items = range(n).map(i => ({ order: i % 7 === 3 ? undefined : (i * 7919) % 101 }));
+                    return isPermutation(items.toSorted((x, y) => x.order - y.order), items);
+                })
+            "#}),
+    ]);
+}
+
+#[test]
+fn array_sort_is_stable() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+                const items = Array.from({ length: 1000 }, (_, i) => ({ key: (i * 7919) % 5, place: i }));
+                items.sort((x, y) => x.key - y.key);
+            "#}),
+        TestAction::assert(indoc! {r#"
+                items.every((item, i) => i === 0
+                    || items[i - 1].key < item.key
+                    || (items[i - 1].key === item.key && items[i - 1].place < item.place))
+            "#}),
+        // A comparator that never answers 0.
+        TestAction::assert(indoc! {r#"
+                [3, 30, 300].every(length => {
+                    const rows = Array.from({ length }, (_, i) => ({ key: i % 3, place: i }));
+                    rows.sort((x, y) => x.key < y.key ? -1 : 1);
+                    return rows.every((row, i) => i === 0
+                        || rows[i - 1].key < row.key
+                        || (rows[i - 1].key === row.key && rows[i - 1].place < row.place));
+                })
+            "#}),
+    ]);
+}
+
+#[test]
+fn typed_array_sort_is_stable() {
+    run_test_actions([
+        TestAction::assert("Int32Array.of(3, 1, 2).sort(() => 0).join() === '3,1,2'"),
+        TestAction::assert("Int32Array.of(3, 1, 2).sort(() => -0).join() === '3,1,2'"),
+        TestAction::assert("Int32Array.of(3, 1, 2).toSorted(() => NaN).join() === '3,1,2'"),
+        TestAction::assert(
+            "Int32Array.of(12, 11, 21, 22).sort((x, y) => x % 10 - y % 10).join() === '11,21,12,22'",
+        ),
+        TestAction::assert(
+            "Int32Array.of(12, 11, 21, 22).sort((x, y) => -(y % 10 - x % 10)).join() === '11,21,12,22'",
+        ),
+    ]);
+}
+
+#[test]
+fn array_sort_stops_at_the_first_error() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+                let calls = 0;
+                const items = Array.from({ length: 100 }, (_, i) => 100 - i);
+                let message;
+                try {
+                    items.sort((x, y) => {
+                        if (++calls === 10) {
+                            throw new Error("enough");
+                        }
+                        return x - y;
+                    });
+                } catch (error) {
+                    message = error.message;
+                }
+            "#}),
+        TestAction::assert("message === 'enough'"),
+        TestAction::assert("calls === 10"),
+        TestAction::assert("items.every((item, i) => item === 100 - i)"),
+    ]);
+}
+
+#[test]
+fn array_sort_of_a_sorted_array_takes_linear_comparisons() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+                let calls = 0;
+                const compare = (x, y) => {
+                    calls++;
+                    return x - y;
+                };
+                const sorted = Array.from({ length: 4096 }, (_, i) => i);
+                function sortsWithin(items, limit) {
+                    calls = 0;
+                    items.sort(compare);
+                    return calls <= limit && items.every((item, i) => item === i);
+                }
+            "#}),
+        TestAction::assert("sortsWithin([...sorted], 4095)"),
+        TestAction::assert("sortsWithin([...sorted].reverse(), 4095)"),
+        TestAction::assert("sortsWithin([0], 0) && sortsWithin([], 0) && sortsWithin([1, 0], 1)"),
+        // One item out of its place.
+        TestAction::assert("sortsWithin([...sorted.slice(1), 0], 4 * 4096)"),
+    ]);
+}
+
+#[test]
 fn array_of_neg_zero() {
     run_test_actions([
         TestAction::run("let arr = [-0, -0, -0, -0];"),

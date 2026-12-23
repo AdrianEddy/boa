@@ -2667,18 +2667,13 @@ impl Array {
             // e. Set k to k + 1.
         }
         // 4. Sort items using an implementation-defined sequence of calls to SortCompare. If any such call returns an abrupt completion, stop before performing any further calls to SortCompare and return that Completion Record.
-        let mut sort_err = Ok(());
-        items.sort_by(|x, y| {
-            if sort_err.is_ok() {
-                sort_compare(x, y, context).unwrap_or_else(|err| {
-                    sort_err = Err(err);
-                    Ordering::Equal
-                })
-            } else {
-                Ordering::Equal
-            }
-        });
-        sort_err?;
+        let order = merge_sort(items.len(), |x, y| {
+            sort_compare(&items[x], &items[y], context)
+        })?;
+        let items = order
+            .into_iter()
+            .map(|index| std::mem::take(&mut items[index]))
+            .collect();
 
         // 5. Return items.
         Ok(items)
@@ -3330,6 +3325,73 @@ impl Array {
         // 13. Return unscopableList.
         unscopable_list
     }
+}
+
+/// Sorts the indices `0..len` with a comparator that can fail and doesn't have to define an order.
+///
+/// `SortCompare` runs user code, so it can contradict itself, like `() => Math.random() - 0.5` does.
+/// The resulting order is implementation-defined then, but it still has to be a permutation of the
+/// items. `slice::sort_by` can't be used for this, because it is allowed to panic when it notices
+/// the contradiction.
+///
+/// The sort is stable, and the first error ends it without another call of `compare`. It only asks
+/// whether a later item is less than an earlier one, so equal items stay in order for a comparator
+/// like `(a, b) => a < b ? -1 : 1`, too. An array that is in order already, or strictly in the
+/// reversed one, takes one comparison for each item.
+fn merge_sort<E>(
+    len: usize,
+    mut compare: impl FnMut(usize, usize) -> Result<Ordering, E>,
+) -> Result<Vec<usize>, E> {
+    // From this length on, two runs are first checked for being in order already, which saves most of
+    // the comparisons for an array that is nearly sorted.
+    const MIN_CHECKED_RUN: usize = 8;
+
+    if len > 1 {
+        let falls = compare(1, 0)? == Ordering::Less;
+        let mut run = 2;
+        while run < len && (compare(run, run - 1)? == Ordering::Less) == falls {
+            run += 1;
+        }
+        if run == len {
+            let sorted = 0..len;
+            return Ok(if falls {
+                sorted.rev().collect()
+            } else {
+                sorted.collect()
+            });
+        }
+    }
+
+    let mut sorted: Vec<usize> = (0..len).collect();
+    let mut merged = Vec::with_capacity(len);
+    let mut width = 1;
+    while width < len {
+        for pair in sorted.chunks(2 * width) {
+            let (mut left, mut right) = pair.split_at(width.min(pair.len()));
+            if width >= MIN_CHECKED_RUN
+                && let (Some(&last), Some(&first)) = (left.last(), right.first())
+                && compare(first, last)? != Ordering::Less
+            {
+                merged.extend_from_slice(pair);
+                continue;
+            }
+            while let (Some(&x), Some(&y)) = (left.first(), right.first()) {
+                if compare(y, x)? == Ordering::Less {
+                    merged.push(y);
+                    right = &right[1..];
+                } else {
+                    merged.push(x);
+                    left = &left[1..];
+                }
+            }
+            merged.extend_from_slice(left);
+            merged.extend_from_slice(right);
+        }
+        std::mem::swap(&mut sorted, &mut merged);
+        merged.clear();
+        width *= 2;
+    }
+    Ok(sorted)
 }
 
 /// [`CompareArrayElements ( x, y, comparefn )`][spec]
