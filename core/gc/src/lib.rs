@@ -300,8 +300,8 @@ impl FirstPanic {
 ///
 /// - A panic in the first mark abandons the collection.
 /// - A panic in a finalizer or in a destructor continues after the collection has completed. If a
-///   finalizer panics before all the handles of its node are finalized, the nodes behind the others
-///   stay in the heap for good.
+///   finalizer panics before all the handles of its node are finalized and the node is swept like
+///   that, the nodes behind the others that outlive it stay in the heap for good.
 /// - A panic in the second mark aborts the process, since the collection can neither be abandoned
 ///   nor completed. The second mark traces the nodes that a finalizer made reachable again, and once
 ///   more the values of the ephemerons that are alive.
@@ -525,8 +525,9 @@ impl Collector {
     ///
     /// Passing a `strong` or a `weak` vec with invalid pointers will result in Undefined Behaviour.
     unsafe fn finalize(unreachables: Unreachables, first_panic: &mut FirstPanic) {
-        // A finalizer that panics can leave handles of its node counted. What they point at then
-        // stays in the heap for good, but it isn't freed too early.
+        // A finalizer that panics can leave handles of its node counted. What they point at isn't freed
+        // too early then. But if the node is swept like that, nothing counts them down any more, and
+        // what outlives it stays in the heap for good.
         for node in unreachables.strong {
             // SAFETY: The caller must ensure all pointers inside `unreachables.strong` are valid.
             let node_ref = unsafe { node.as_ref() };
@@ -647,9 +648,16 @@ impl Collector {
 /// # Panics
 ///
 /// Continues a panic of a [`Trace`] or [`Finalize`] implementation, or of the destructor of a
-/// collected value, after which the heap can still be used. If a [`Trace`] implementation panics
-/// after the finalizers ran, the process aborts. That can be the one of a node that a finalizer made
-/// reachable again, or of the value of an [`Ephemeron`].
+/// collected value, after which the heap can still be used. If several of them panic, the first
+/// panic continues.
+///
+/// If the finalizer of a node panics before all the handles of the node are finalized, the others are
+/// not counted down. Once the node is freed like that, nothing does it any more: a node that they
+/// point at and that outlives it is only freed when the thread ends. The value of an [`Ephemeron`] is
+/// dropped as usual, which counts its handles down in any case.
+///
+/// If a [`Trace`] implementation panics after the finalizers ran, the process aborts. That can be
+/// the one of a node that a finalizer made reachable again, or of the value of an [`Ephemeron`].
 pub fn force_collect() {
     BOA_GC.with(|current| {
         let mut gc = current.borrow_mut();

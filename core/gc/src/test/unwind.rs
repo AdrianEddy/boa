@@ -14,7 +14,8 @@ mod miri {
 
     use super::super::{Harness, run_test};
     use crate::{
-        BOA_GC, Ephemeron, Finalize, Gc, GcBox, GcRefCell, Trace, Tracer, WeakGc, force_collect,
+        BOA_GC, Ephemeron, Finalize, Gc, GcBox, GcErasedPointer, GcRefCell, Trace, Tracer, WeakGc,
+        force_collect,
     };
 
     /// Counts the drops of the values that share its counter.
@@ -412,6 +413,46 @@ mod miri {
             drop(shared);
             force_collect();
             Harness::assert_exact_bytes_allocated(size_of::<GcBox<u8>>());
+            let ref_counts = BOA_GC.with(|current| {
+                let gc = current.borrow();
+                // SAFETY: The nodes in the list of the collector are valid.
+                let ref_count =
+                    |node: &GcErasedPointer| unsafe { node.as_ref() }.header.ref_count();
+                gc.strongs.iter().map(ref_count).collect::<Vec<_>>()
+            });
+            assert_eq!(ref_counts, [2]);
+        });
+    }
+
+    #[test]
+    fn panic_in_the_finalizer_of_an_ephemeron_value_keeps_no_handle() {
+        #[derive(Trace)]
+        struct Value {
+            _shared: Gc<u8>,
+        }
+
+        impl Finalize for Value {
+            fn finalize(&self) {
+                panic_with("in a finalizer");
+            }
+        }
+
+        run_test(|| {
+            let shared = Gc::new(1_u8);
+            let key = Gc::new(2_u8);
+            let ephemeron = Ephemeron::new(
+                &key,
+                Value {
+                    _shared: shared.clone(),
+                },
+            );
+            drop(key);
+            assert!(catch_unwind(force_collect).is_err());
+            assert!(ephemeron.value().is_none());
+
+            drop((shared, ephemeron));
+            force_collect();
+            Harness::assert_empty_gc();
         });
     }
 
