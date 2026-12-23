@@ -126,8 +126,7 @@ impl NativeProperties for Named {
 /// Evaluates `source` with the spans `a` and `b` of one template, the `Named` object `named`, whose `start` has another
 /// number than theirs, `hidden`, which is like `named` and isn't listed, and the ordinary object `plain`. All have the
 /// prototype `proto`.
-fn eval(source: &str) -> JsResult<JsValue> {
-    let context = &mut Context::default();
+fn eval(source: &str, context: &mut Context) -> JsResult<JsValue> {
     let object = context.intrinsics().constructors().object().prototype();
     let proto = JsObject::from_proto_and_data(object, ());
     let spans = NativeObjectTemplate::new(Some(proto.clone()));
@@ -155,8 +154,11 @@ fn eval(source: &str) -> JsResult<JsValue> {
 
 #[track_caller]
 fn check(cases: &[(&str, &str)]) {
+    // One context for all, whose built-in objects no case changes: to make one takes minutes under Miri.
+    let context = &mut Context::default();
     for (source, expected) in cases {
-        let value = eval(&format!("JSON.stringify([(() => {{ {source} }})()])"));
+        let source = format!("JSON.stringify([(() => {{ {source} }})()])");
+        let value = eval(&source, context);
         let value = value.unwrap_or_else(|error| panic!("{source}: {error}"));
         let text = value.as_string().expect("a text").to_std_string_escaped();
         assert_eq!(text, format!("[{expected}]"), "{source}");
@@ -306,6 +308,12 @@ fn the_attributes_are_the_types() {
             "Object.defineProperty(a, 'end', { value: 9, writable: false }); a.start = 5; return a",
             r#"{"start":1,"length":8,"end":9}"#,
         ),
+        // The type takes any attributes, and is not asked for those that would break a promise.
+        (
+            "const define = (d) => Reflect.defineProperty(a, 'start', d); define({ writable: false, configurable: false });
+             return [define({ writable: true }), define({ enumerable: false }), define({ configurable: true }), define({ value: 1 })]",
+            "[false,false,false,true]",
+        ),
     ]);
 }
 
@@ -346,12 +354,12 @@ fn a_definition_that_changes_nothing_is_no_write() {
         ("{ writable: true }", false, false),
         ("{ get() { return 42 } }", false, false),
     ];
+    let context = &mut Context::default();
     for (definition, fixed, configurable) in cases {
         for (more, expected) in [
             (Attribute::empty(), fixed),
             (Attribute::CONFIGURABLE, configurable),
         ] {
-            let context = &mut Context::default();
             let object = NativeObjectTemplate::new(None).create(ReadOnly {
                 attributes: Attribute::ENUMERABLE | more,
             });
@@ -367,6 +375,23 @@ fn a_definition_that_changes_nothing_is_no_write() {
             );
         }
     }
+}
+
+#[test]
+fn a_read_only_property_is_never_asked_for_a_write() {
+    let context = &mut Context::default();
+    let object = NativeObjectTemplate::new(None).create(ReadOnly {
+        attributes: Attribute::ENUMERABLE | Attribute::CONFIGURABLE,
+    });
+    context
+        .register_global_property(js_string!("o"), object, Attribute::all())
+        .expect("a fresh global");
+    let source = "const write = () => { o.x = 1; return o.x };
+        const strict = () => { 'use strict'; try { o.x = 1 } catch (e) { return e.name } };
+        [write(), write(), Reflect.set(o, 'x', 1), strict(), strict()].join()";
+    let value = context.eval(Source::from_bytes(source)).expect("a value");
+    let text = value.as_string().expect("a text").to_std_string_escaped();
+    assert_eq!(text, "42,42,false,TypeError,TypeError");
 }
 
 #[test]
@@ -427,6 +452,11 @@ fn a_native_property_cannot_go() {
     check(&[
         ("return [delete a.start, a.start]", "[true,1]"),
         ("Object.freeze(a); return delete a.start", "false"),
+        // A property that isn't configurable stays, on an object that is extensible too.
+        (
+            "Object.defineProperty(a, 'start', { configurable: false }); return [delete a.start, delete a.end]",
+            "[false,true]",
+        ),
         ("return [delete named.start, named.start]", "[false,40]"),
         (
             "'use strict'; try { delete named.start } catch (e) { return e.name }",
