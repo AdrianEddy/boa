@@ -25,6 +25,23 @@ impl Span {
         length: 2.0,
         attributes: [Attribute::all(); 3],
     };
+
+    /// Writes a value that is converted already.
+    fn store(&mut self, index: usize, value: f64) -> bool {
+        if !self
+            .attributes
+            .iter()
+            .all(|a| a.contains(Attribute::WRITABLE))
+        {
+            return false;
+        }
+        match index {
+            0 => self.start = value,
+            1 => self.length = value,
+            _ => self.length = value - self.start,
+        }
+        true
+    }
 }
 
 impl NativeProperties for Span {
@@ -48,21 +65,7 @@ impl NativeProperties for Span {
         context: &mut Context,
     ) -> JsResult<bool> {
         let value = value.to_number(context)?;
-        let mut object = object.borrow_mut();
-        let span = object.data_mut();
-        if !span
-            .attributes
-            .iter()
-            .all(|a| a.contains(Attribute::WRITABLE))
-        {
-            return Ok(false);
-        }
-        match index {
-            0 => span.start = value,
-            1 => span.length = value,
-            _ => span.length = value - span.start,
-        }
-        Ok(true)
+        Ok(object.borrow_mut().data_mut().store(index, value))
     }
 
     fn attributes(&self, index: usize) -> Attribute {
@@ -76,12 +79,23 @@ impl NativeProperties for Span {
         attributes: Attribute,
         context: &mut Context,
     ) -> JsResult<bool> {
-        if let Some(value) = value
-            && !Self::set(object, index, value, context)?
+        let value = value.map(|value| value.to_number(context)).transpose()?;
+        let mut object = object.borrow_mut();
+        let span = object.data_mut();
+        // The conversion can have run a script that fixed the property, which can only become read-only then.
+        let present = span.attributes[index];
+        if !present.contains(Attribute::CONFIGURABLE)
+            && attributes != present
+            && attributes != present.difference(Attribute::WRITABLE)
         {
             return Ok(false);
         }
-        object.borrow_mut().data_mut().attributes[index] = attributes;
+        if let Some(value) = value
+            && !span.store(index, value)
+        {
+            return Ok(false);
+        }
+        span.attributes[index] = attributes;
         Ok(true)
     }
 
@@ -312,11 +326,16 @@ fn the_attributes_are_the_types() {
             "Object.defineProperty(a, 'end', { value: 9, writable: false }); a.start = 5; return a",
             r#"{"start":1,"length":8,"end":9}"#,
         ),
-        // The type takes any attributes, and is not asked for those that would break a promise.
+        // A script that the conversion runs fixes the property, or makes it read-only.
         (
-            "const define = (d) => Reflect.defineProperty(a, 'start', d); define({ writable: false, configurable: false });
-             return [define({ writable: true }), define({ enumerable: false }), define({ configurable: true }), define({ value: 1 })]",
-            "[false,false,false,true]",
+            "const fix = { valueOf() { Object.defineProperty(a, 'start', { configurable: false, enumerable: false }); return 99 } };
+             const r = [Reflect.defineProperty(a, 'start', { value: fix })]; const d = Object.getOwnPropertyDescriptor(a, 'start');
+             return [...r, d.configurable, d.enumerable, a.start]",
+            "[false,false,false,1]",
+        ),
+        (
+            "a.start = { valueOf() { Object.freeze(a); return 5 } }; return [Object.isFrozen(a), a.start]",
+            "[true,1]",
         ),
     ]);
 }
@@ -421,6 +440,105 @@ fn a_property_that_its_type_fixes_is_not_said_to_be_deleted() {
     let value = context.eval(Source::from_bytes(source)).expect("a value");
     let text = value.as_string().expect("a text").to_std_string_escaped();
     assert_eq!(text, "true,false,false,false,true");
+}
+
+#[test]
+fn a_type_is_not_asked_for_a_definition_that_breaks_a_promise() {
+    /// It takes any definition.
+    #[derive(Debug, Trace, Finalize, JsData)]
+    struct Careless {
+        #[unsafe_ignore_trace]
+        attributes: Attribute,
+    }
+
+    impl NativeProperties for Careless {
+        fn names(&self) -> &[JsString] {
+            const NAMES: &[JsString] = &[js_string!("x")];
+            NAMES
+        }
+
+        fn get(_: &JsObject<Self>, _: usize, _: &mut Context) -> JsResult<JsValue> {
+            Ok(1.into())
+        }
+
+        fn set(_: &JsObject<Self>, _: usize, _: JsValue, _: &mut Context) -> JsResult<bool> {
+            Ok(true)
+        }
+
+        fn attributes(&self, _: usize) -> Attribute {
+            self.attributes
+        }
+
+        fn define(
+            object: &JsObject<Self>,
+            _: usize,
+            _: Option<JsValue>,
+            attributes: Attribute,
+            _: &mut Context,
+        ) -> JsResult<bool> {
+            object.borrow_mut().data_mut().attributes = attributes;
+            Ok(true)
+        }
+    }
+
+    let context = &mut Context::default();
+    let object = NativeObjectTemplate::new(None).create(Careless {
+        attributes: Attribute::all(),
+    });
+    context
+        .register_global_property(js_string!("o"), object, Attribute::all())
+        .expect("a fresh global");
+    let source = "const define = (d) => Reflect.defineProperty(o, 'x', d);
+        [define({ writable: false, configurable: false }), define({ writable: true }), define({ enumerable: false }),
+         define({ configurable: true }), define({ value: 2 }), define({ value: 1 })].join()";
+    let value = context.eval(Source::from_bytes(source)).expect("a value");
+    let text = value.as_string().expect("a text").to_std_string_escaped();
+    assert_eq!(text, "true,false,false,false,false,true");
+}
+
+#[test]
+fn the_default_definition_looks_at_the_attributes_again() {
+    /// A write fixes the property.
+    #[derive(Debug, Trace, Finalize, JsData)]
+    struct Once {
+        written: bool,
+    }
+
+    impl NativeProperties for Once {
+        fn names(&self) -> &[JsString] {
+            const NAMES: &[JsString] = &[js_string!("x")];
+            NAMES
+        }
+
+        fn get(_: &JsObject<Self>, _: usize, _: &mut Context) -> JsResult<JsValue> {
+            Ok(5.into())
+        }
+
+        fn set(object: &JsObject<Self>, _: usize, _: JsValue, _: &mut Context) -> JsResult<bool> {
+            object.borrow_mut().data_mut().written = true;
+            Ok(true)
+        }
+
+        fn attributes(&self, _: usize) -> Attribute {
+            if self.written {
+                Attribute::ENUMERABLE
+            } else {
+                Attribute::all()
+            }
+        }
+    }
+
+    let context = &mut Context::default();
+    let object = NativeObjectTemplate::new(None).create(Once { written: false });
+    context
+        .register_global_property(js_string!("o"), object, Attribute::all())
+        .expect("a fresh global");
+    let source =
+        "const define = () => Reflect.defineProperty(o, 'x', { value: 5, configurable: true });
+        [define(), Object.getOwnPropertyDescriptor(o, 'x').configurable].join()";
+    let value = context.eval(Source::from_bytes(source)).expect("a value");
+    let text = value.as_string().expect("a text").to_std_string_escaped();
+    assert_eq!(text, "false,false");
 }
 
 #[test]

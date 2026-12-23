@@ -109,6 +109,9 @@ pub trait NativeProperties: NativeObject + Sized {
     /// The conversion of the value can run a script that uses the object, so nothing of the object may be borrowed while
     /// the context is used. This is so for all methods that get a context.
     ///
+    /// That script can change the attributes too, after the engine has looked at them. A type whose attributes can change has
+    /// to look again when it has converted the value, and to refuse the write if the property is read-only by then.
+    ///
     /// # Errors
     ///
     /// An error is thrown on to the script.
@@ -135,6 +138,9 @@ pub trait NativeProperties: NativeObject + Sized {
     /// [`attributes`][Self::attributes] must give the attributes asked for. By default the value of a writable property is
     /// written, and any other change is refused.
     ///
+    /// As in [`set`][Self::set], the conversion of the value can change the attributes. After it, a type has to refuse what a
+    /// property that isn't configurable any more can't get.
+    ///
     /// # Errors
     ///
     /// An error is thrown on to the script.
@@ -151,7 +157,8 @@ pub trait NativeProperties: NativeObject + Sized {
         match value {
             None => Ok(true),
             Some(value) if attributes.contains(Attribute::WRITABLE) => {
-                Self::set(object, index, value, context)
+                Ok(Self::set(object, index, value, context)?
+                    && object.borrow().data().attributes(index) == attributes)
             }
             Some(_) => Ok(false),
         }
