@@ -452,7 +452,8 @@ fn native_own_property_keys<T: NativeProperties>(
     obj: &JsObject,
     context: &mut Context,
 ) -> JsResult<Vec<PropertyKey>> {
-    let listed = !obj.extensible() || T::are_listed(typed(obj), context)?;
+    // Asked again, as the type can have made the object non-extensible.
+    let listed = !obj.extensible() || T::are_listed(typed(obj), context)? || !obj.extensible();
     let mut keys = ordinary_own_property_keys(obj, context)?;
     if !listed {
         return Ok(keys);

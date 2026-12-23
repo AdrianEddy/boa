@@ -5,7 +5,7 @@ use boa_engine::{
     context::{ContextBuilder, HostHooks, intrinsics::Intrinsics},
     js_string,
     object::{NativeObjectTemplate, NativeProperties},
-    property::Attribute,
+    property::{Attribute, PropertyDescriptor},
 };
 use boa_gc::{Finalize, Trace};
 use std::rc::Rc;
@@ -557,6 +557,94 @@ fn a_look_for_a_name_does_not_ask_for_the_value() {
     assert_eq!(define("{ get() {} }"), Some(JsValue::new(false)));
     assert_eq!(define("{}"), Some(JsValue::new(true)));
     assert_eq!(define("{ value: 1 }"), None);
+}
+
+/// A type that changes its object while it is asked: a read gives the object an ordinary property, and a listing makes it
+/// non-extensible.
+#[derive(Debug, Trace, Finalize, JsData)]
+struct Restless;
+
+impl NativeProperties for Restless {
+    fn names(&self) -> &[JsString] {
+        const NAMES: &[JsString] = &[js_string!("x")];
+        NAMES
+    }
+
+    fn get(object: &JsObject<Self>, _: usize, context: &mut Context) -> JsResult<JsValue> {
+        let object = object.clone().upcast();
+        object.create_data_property(js_string!("more"), 999, context)?;
+        Ok(1.into())
+    }
+
+    fn set(_: &JsObject<Self>, _: usize, _: JsValue, _: &mut Context) -> JsResult<bool> {
+        Ok(false)
+    }
+
+    fn are_listed(object: &JsObject<Self>, context: &mut Context) -> JsResult<bool> {
+        let constructor = context.intrinsics().constructors().object().constructor();
+        let prevent = constructor.get(js_string!("preventExtensions"), context)?;
+        let prevent = prevent.as_callable().expect("a function");
+        let object = object.clone().upcast().into();
+        prevent.call(&JsValue::undefined(), &[object], context)?;
+        Ok(false)
+    }
+}
+
+#[test]
+fn a_type_can_change_its_object_while_it_is_asked() {
+    let context = &mut Context::default();
+    let template = NativeObjectTemplate::new(None);
+    for name in ["o", "p", "q"] {
+        context
+            .register_global_property(
+                JsString::from(name),
+                template.create(Restless),
+                Attribute::all(),
+            )
+            .expect("a fresh global");
+    }
+    for (source, expected) in [
+        // One place of the script reads objects before and after they got the ordinary property.
+        (
+            "const read = (o) => o.x; [read(o), read(o), read(p), read(o), read(p), o.more].join()",
+            "1,1,1,1,1,999",
+        ),
+        // An object that isn't extensible lists all that it has, whatever the type says.
+        (
+            "[Reflect.ownKeys(q), Object.isExtensible(q)].join()",
+            "x,false",
+        ),
+    ] {
+        let value = context.eval(Source::from_bytes(source)).expect("a value");
+        let text = value.as_string().expect("a text").to_std_string_escaped();
+        assert_eq!(text, expected, "{source}");
+    }
+}
+
+#[test]
+fn a_host_adds_an_ordinary_property_beside_the_native_ones() {
+    let context = &mut Context::default();
+    let object = NativeObjectTemplate::new(None).create(Named {
+        names: vec![js_string!("id"), js_string!("start")],
+        values: vec![9.0, 40.0],
+        listed: true,
+    });
+    context
+        .register_global_property(js_string!("o"), object.clone(), Attribute::all())
+        .expect("a fresh global");
+    let source = "(() => { const r = []; for (let i = 0; i < 3; ++i) r.push(o.id, o.start, o.more); return r.join() })()";
+    let mut read = || {
+        let value = context.eval(Source::from_bytes(source)).expect("a value");
+        value.as_string().expect("a text").to_std_string_escaped()
+    };
+    assert_eq!(read(), "9,40,,9,40,,9,40,");
+    let more = PropertyDescriptor::builder()
+        .value(7)
+        .writable(true)
+        .enumerable(true)
+        .configurable(true);
+    object.insert_property(js_string!("more"), more);
+    assert_eq!(read(), "9,40,7,9,40,7,9,40,7");
 }
 
 #[test]
