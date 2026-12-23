@@ -47,7 +47,7 @@ impl SetIteratorLock {
 #[derive(Debug, Finalize, Trace, JsData)]
 pub(crate) struct SetIterator {
     iterated_set: Option<SetIteratorLock>,
-    next_index: usize,
+    next_index: u64,
     #[unsafe_ignore_trace]
     iteration_kind: PropertyNameKind,
 }
@@ -118,6 +118,7 @@ impl SetIterator {
                 let mut entries = obj.set.borrow_mut();
                 let entries = entries.data_mut();
                 let len = entries.full_len();
+                set_iterator.next_index = set_iterator.next_index.max(entries.first_index());
                 loop {
                     let element = entries.get_index(set_iterator.next_index);
                     set_iterator.next_index += 1;

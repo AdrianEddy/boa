@@ -1,6 +1,7 @@
 use super::ordered_set::OrderedSet;
 use crate::{
-    JsNativeErrorKind, JsObject, JsValue, TestAction, object::builtins::JsSet, run_test_actions,
+    JsNativeErrorKind, JsObject, JsValue, Source, TestAction,
+    builtins::map::ordered_map::INDEX_READS, object::builtins::JsSet, run_test_actions,
 };
 use indoc::indoc;
 
@@ -520,7 +521,7 @@ fn set_iterator_after_clear_and_add() {
 /// Asserts that `set` holds `len` elements and no deleted ones.
 fn assert_compact(set: &JsObject, len: usize) {
     let set = set.downcast_ref::<OrderedSet>().unwrap();
-    assert_eq!((set.len(), set.full_len()), (len, len));
+    assert_eq!((set.len(), set.full_len()), (len, len as u64));
 }
 
 #[test]
@@ -674,6 +675,125 @@ fn intersection_visits_elements_that_has_adds() {
                 set.add(3);
             }) === '1,3 -> 3'
         "#}),
+    ]);
+}
+
+#[test]
+fn clear_with_a_suspended_iterator_leaves_no_entries_behind() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            const set = new Set([0, 1]);
+            const iterator = set.values();
+            iterator.next();
+            set.delete(1);
+            for (let i = 0; i < 100; i++) {
+                set.clear();
+                set.add(2).add(3).add(4);
+                set.delete(3);
+            }
+        "#}),
+        TestAction::assert_with_op("set", |set, _| {
+            let set = set.as_object().unwrap();
+            let set = set.downcast_ref::<OrderedSet>().unwrap();
+            // The table only has the elements since the last `clear`, and a new walk starts at them.
+            assert_eq!((set.len(), set.table_len()), (2, 3));
+            assert_eq!(
+                (set.first_index(), set.full_len()),
+                (2 + 99 * 3, 2 + 100 * 3)
+            );
+            true
+        }),
+        TestAction::assert("[...set].join() === '2,4'"),
+        TestAction::assert(indoc! {r#"
+            const seen = [];
+            set.forEach(value => seen.push(value));
+            const other = { size: 9, has: value => (seen.push(value), true), keys() {} };
+            set.isSubsetOf(other);
+            set.intersection(other);
+            set.isDisjointFrom({ ...other, has: value => (seen.push(value), false) });
+            seen.join() === '2,4,2,4,2,4,2,4'
+        "#}),
+        TestAction::assert("[...iterator].join() === '2,4'"),
+        TestAction::run("set.add(5);"),
+        TestAction::assert_with_op("set", |set, _| {
+            assert_compact(&set.as_object().unwrap(), 3);
+            true
+        }),
+    ]);
+}
+
+#[test]
+fn walks_start_after_the_cleared_entries() {
+    run_test_actions([TestAction::inspect_context(|ctx| {
+        ctx.eval(Source::from_bytes(indoc! {r#"
+            const set = new Set([0]);
+            const suspended = set.values();
+            suspended.next();
+            for (let i = 0; i < 100; i++) {
+                set.clear();
+                set.add(1).add(2).add(3);
+            }
+            const all = { size: 9, has: () => true, keys() {} };
+            const none = { size: 9, has: () => false, keys() {} };
+        "#}))
+            .unwrap();
+
+        // Every walk takes one step for each of the three entries, and an iterator one more to find
+        // the end.
+        let mut steps = Vec::new();
+
+        let set = ctx.eval(Source::from_bytes("set")).unwrap();
+        let set = JsSet::from_object(set.as_object().unwrap()).unwrap();
+        INDEX_READS.set(0);
+        set.for_each_native(|_| Ok(())).unwrap();
+        steps.push(("for_each_native", INDEX_READS.get()));
+
+        for walk in [
+            "[...set]",
+            "set.forEach(() => {})",
+            "set.isSubsetOf(all)",
+            "set.isDisjointFrom(none)",
+            "set.intersection(all)",
+            "set.difference(none)",
+            "[...suspended]",
+        ] {
+            INDEX_READS.set(0);
+            ctx.eval(Source::from_bytes(walk)).unwrap();
+            steps.push((walk, INDEX_READS.get()));
+        }
+
+        steps.retain(|(_, steps)| *steps > 4);
+        assert_eq!(steps, []);
+    })]);
+}
+
+#[test]
+fn clear_counts_further_than_a_32_bit_index() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            const set = new Set([0]);
+            const iterator = set.keys();
+            iterator.next();
+        "#}),
+        TestAction::inspect_context(|ctx| {
+            let set = ctx.eval(Source::from_bytes("set")).unwrap();
+            let set = JsSet::from_object(set.as_object().unwrap()).unwrap();
+            set.borrow_mut()
+                .data_mut()
+                .set_first_index(u64::from(u32::MAX) - 1);
+        }),
+        TestAction::run(indoc! {r#"
+            const walks = [];
+            for (const i of [1, 2, 3]) {
+                set.clear();
+                set.add(i);
+                const seen = [];
+                set.forEach(value => seen.push(value));
+                walks.push(`${seen} ${[...set.keys()]}`);
+            }
+        "#}),
+        TestAction::assert("walks.join() === '1 1,2 2,3 3'"),
+        TestAction::assert("[...iterator].join() === '3'"),
     ]);
 }
 

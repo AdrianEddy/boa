@@ -442,8 +442,8 @@ impl Set {
 
         // 4. Let entries be S.[[SetData]].
         // 5. Let numEntries be the number of elements in entries.
-        // 6. Let index be 0.
-        let mut index = 0;
+        // 6. Let index be 0. The ones before are cleared entries.
+        let mut index = obj.borrow().data().first_index();
 
         // 7. Repeat, while index < numEntries,
         while index < obj.borrow().data().full_len() {
@@ -494,7 +494,7 @@ impl Set {
             })?;
         let _lock = set.borrow_mut().data_mut().lock();
 
-        let mut index = 0;
+        let mut index = set.borrow().data().first_index();
         loop {
             let v = {
                 let set = set.borrow();
@@ -611,8 +611,8 @@ impl Set {
             let _lock = this.borrow_mut().data_mut().lock();
             // a. Let thisSize be the number of elements in O.[[SetData]].
             let mut this_size = this.borrow().data().full_len();
-            // b. Let index be 0.
-            let mut index = 0;
+            // b. Let index be 0. The ones before are cleared entries.
+            let mut index = this.borrow().data().first_index();
             // c. Repeat, while index < thisSize,
             while index < this_size {
                 // i. Let e be O.[[SetData]][index].
@@ -699,8 +699,8 @@ impl Set {
         let _lock = this.borrow_mut().data_mut().lock();
         // 5. Let thisSize be the number of elements in O.[[SetData]].
         let mut this_size = this.borrow().data().full_len();
-        // 6. Let index be 0.
-        let mut index = 0;
+        // 6. Let index be 0. The ones before are cleared entries.
+        let mut index = this.borrow().data().first_index();
 
         // 7. Repeat, while index < thisSize,
         while index < this_size {
@@ -947,8 +947,8 @@ impl Set {
             let _lock = this.borrow_mut().data_mut().lock();
             // a. Let thisSize be the number of elements in O.[[SetData]].
             let mut this_size = this.borrow().data().full_len();
-            // b. Let index be 0.
-            let mut index = 0;
+            // b. Let index be 0. The ones before are cleared entries.
+            let mut index = this.borrow().data().first_index();
             // c. Repeat, while index < thisSize,
             while index < this_size {
                 // i. Let e be O.[[SetData]][index].
@@ -1047,7 +1047,7 @@ impl Set {
         // 5. If SetDataSize(O.[[SetData]]) ≤ otherRec.[[Size]], then
         if result_set.len() <= other_rec.size {
             // a. Let thisSize be the number of elements in O.[[SetData]].
-            let this_size = this.borrow().data().full_len();
+            let this_size = result_set.full_len();
             // b. Let index be 0.
             let mut index = 0;
 

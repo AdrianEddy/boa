@@ -1,6 +1,7 @@
-use super::ordered_map::OrderedMap;
+use super::ordered_map::{INDEX_READS, OrderedMap};
 use crate::{
-    JsNativeErrorKind, JsObject, JsValue, TestAction, object::builtins::JsMap, run_test_actions,
+    JsNativeErrorKind, JsObject, JsValue, Source, TestAction, object::builtins::JsMap,
+    run_test_actions,
 };
 use boa_macros::js_str;
 use indoc::indoc;
@@ -421,7 +422,7 @@ fn iterator_after_clear_and_set() {
 /// Asserts that `map` holds `len` entries and no deleted ones.
 fn assert_compact(map: &JsObject, len: usize) {
     let map = map.downcast_ref::<OrderedMap<JsValue>>().unwrap();
-    assert_eq!((map.len(), map.full_len()), (len, len));
+    assert_eq!((map.len(), map.full_len()), (len, len as u64));
 }
 
 #[test]
@@ -539,6 +540,107 @@ fn for_each_throw_compacts_on_next_mutation() {
             assert_compact(&map.as_object().unwrap(), 3);
             true
         }),
+    ]);
+}
+
+#[test]
+fn clear_with_a_suspended_iterator_leaves_no_entries_behind() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            const map = new Map([[0, 0], [1, 1]]);
+            const iterator = map.keys();
+            iterator.next();
+            map.delete(1);
+            for (let i = 0; i < 100; i++) {
+                map.clear();
+                map.set(2, 2).set(3, 3).set(4, 4);
+                map.delete(3);
+            }
+        "#}),
+        TestAction::assert_with_op("map", |map, _| {
+            let map = map.as_object().unwrap();
+            let map = map.downcast_ref::<OrderedMap<JsValue>>().unwrap();
+            // The table only has the entries since the last `clear`, and a new walk starts at them.
+            assert_eq!((map.len(), map.table_len()), (2, 3));
+            assert_eq!(
+                (map.first_index(), map.full_len()),
+                (2 + 99 * 3, 2 + 100 * 3)
+            );
+            true
+        }),
+        TestAction::assert("[...map.keys()].join() === '2,4'"),
+        TestAction::assert("[...iterator].join() === '2,4'"),
+        TestAction::run("map.set(5, 5);"),
+        TestAction::assert_with_op("map", |map, _| {
+            assert_compact(&map.as_object().unwrap(), 3);
+            true
+        }),
+    ]);
+}
+
+#[test]
+fn walks_start_after_the_cleared_entries() {
+    run_test_actions([TestAction::inspect_context(|ctx| {
+        ctx.eval(Source::from_bytes(indoc! {r#"
+            const map = new Map([[0, 0]]);
+            const suspended = map.keys();
+            suspended.next();
+            for (let i = 0; i < 100; i++) {
+                map.clear();
+                map.set(1, 1).set(2, 2).set(3, 3);
+            }
+        "#}))
+            .unwrap();
+
+        // Every walk takes one step for each of the three entries, and an iterator one more to find
+        // the end.
+        let mut steps = Vec::new();
+
+        let map = ctx.eval(Source::from_bytes("map")).unwrap();
+        let map = JsMap::from_object(map.as_object().unwrap()).unwrap();
+        INDEX_READS.set(0);
+        map.for_each_native(|_, _| Ok(())).unwrap();
+        steps.push(("for_each_native", INDEX_READS.get()));
+
+        for walk in ["[...map]", "map.forEach(() => {})", "[...suspended]"] {
+            INDEX_READS.set(0);
+            ctx.eval(Source::from_bytes(walk)).unwrap();
+            steps.push((walk, INDEX_READS.get()));
+        }
+
+        steps.retain(|(_, steps)| *steps > 4);
+        assert_eq!(steps, []);
+    })]);
+}
+
+#[test]
+fn clear_counts_further_than_a_32_bit_index() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            const map = new Map([[0, 0]]);
+            const iterator = map.keys();
+            iterator.next();
+        "#}),
+        TestAction::inspect_context(|ctx| {
+            let map = ctx.eval(Source::from_bytes("map")).unwrap();
+            map.as_object()
+                .unwrap()
+                .downcast_mut::<OrderedMap<JsValue>>()
+                .unwrap()
+                .set_first_index(u64::from(u32::MAX) - 1);
+        }),
+        TestAction::run(indoc! {r#"
+            const walks = [];
+            for (const i of [1, 2, 3]) {
+                map.clear();
+                map.set(i, i);
+                const seen = [];
+                map.forEach(value => seen.push(value));
+                walks.push(`${seen} ${[...map.keys()]}`);
+            }
+        "#}),
+        TestAction::assert("walks.join() === '1 1,2 2,3 3'"),
+        TestAction::assert("[...iterator].join() === '3'"),
     ]);
 }
 

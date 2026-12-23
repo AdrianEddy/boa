@@ -9,6 +9,10 @@ use std::{
     rc::Rc,
 };
 
+// The calls of `get_index` on this thread, for the tests that count the steps of a walk.
+#[cfg(test)]
+thread_local!(pub(crate) static INDEX_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
 #[derive(PartialEq, Eq, Clone, Debug)]
 pub(crate) enum MapKey {
     Key(JsValue),
@@ -59,7 +63,12 @@ impl CollectionLock {
 pub struct OrderedMap<V> {
     map: IndexMap<MapKey, Option<V>>,
     lock: Option<Rc<()>>,
+    /// The number of empty entries in `map`.
     empty_count: usize,
+    /// The number of entries that were cleared since the map is locked, whose indices are still taken.
+    ///
+    /// Nothing but time bounds it, so it and the indices are 64 bits wide on every target.
+    cleared: u64,
 }
 
 impl<V: Clone> Clone for OrderedMap<V> {
@@ -73,6 +82,7 @@ impl<V: Clone> Clone for OrderedMap<V> {
             map,
             lock: None,
             empty_count: 0,
+            cleared: 0,
         }
     }
 }
@@ -108,6 +118,7 @@ impl<V> OrderedMap<V> {
             map: IndexMap::new(),
             lock: None,
             empty_count: 0,
+            cleared: 0,
         }
     }
 
@@ -118,14 +129,35 @@ impl<V> OrderedMap<V> {
             map: IndexMap::with_capacity(capacity),
             lock: None,
             empty_count: 0,
+            cleared: 0,
         }
     }
 
-    /// Return the number of key-value pairs in the map, including empty values.
+    /// Return the number of key-value pairs in the map, including empty values and the ones that were
+    /// cleared while the map is locked.
     ///
     /// Computes in **O(1)** time.
     #[must_use]
-    pub fn full_len(&self) -> usize {
+    pub fn full_len(&self) -> u64 {
+        self.cleared + self.map.len() as u64
+    }
+
+    /// The index of the first entry that `clear` hasn't removed.
+    ///
+    /// Computes in **O(1)** time.
+    pub(crate) fn first_index(&self) -> u64 {
+        self.cleared
+    }
+
+    /// Acts as if so many entries had been cleared while the map is locked.
+    #[cfg(test)]
+    pub(crate) fn set_first_index(&mut self, index: u64) {
+        self.cleared = index;
+    }
+
+    /// The number of entries in the table, including empty ones.
+    #[cfg(test)]
+    pub(crate) fn table_len(&self) -> usize {
         self.map.len()
     }
 
@@ -183,21 +215,14 @@ impl<V> OrderedMap<V> {
         }
     }
 
-    /// Removes all elements from the map and resets the counter of
-    /// empty entries.
+    /// Removes all elements from the map.
+    ///
+    /// While the map is locked, the indices of the removed elements stay taken.
     pub fn clear(&mut self) {
-        if self.is_locked() {
-            let len = self.map.len();
-            self.map.clear();
-            for i in 0..len {
-                self.map.insert(MapKey::Empty(i), None);
-            }
-            self.empty_count = len;
-        } else {
-            self.map.clear();
-            self.map.shrink_to_fit();
-            self.empty_count = 0;
-        }
+        self.cleared = if self.is_locked() { self.full_len() } else { 0 };
+        self.map.clear();
+        self.map.shrink_to_fit();
+        self.empty_count = 0;
     }
 
     /// Return a reference to the value stored for `key`, if it is present,
@@ -214,7 +239,11 @@ impl<V> OrderedMap<V> {
     ///
     /// Computes in O(1) time.
     #[must_use]
-    pub fn get_index(&self, index: usize) -> Option<(&JsValue, &V)> {
+    pub fn get_index(&self, index: u64) -> Option<(&JsValue, &V)> {
+        #[cfg(test)]
+        INDEX_READS.set(INDEX_READS.get() + 1);
+
+        let index = usize::try_from(index.checked_sub(self.cleared)?).ok()?;
         if let (MapKey::Key(key), Some(value)) = self.map.get_index(index)? {
             Some((key, value))
         } else {
@@ -257,11 +286,14 @@ impl<V> OrderedMap<V> {
             .is_some_and(|lock| Rc::strong_count(lock) > 1)
     }
 
-    /// Removes all empty entries, unless the map is locked.
+    /// Removes all empty entries and gives the indices of cleared ones free, unless the map is locked.
     fn compact(&mut self) {
-        if self.empty_count > 0 && !self.is_locked() {
-            self.map.retain(|k, _| matches!(k, MapKey::Key(_)));
-            self.empty_count = 0;
+        if (self.empty_count > 0 || self.cleared > 0) && !self.is_locked() {
+            if self.empty_count > 0 {
+                self.map.retain(|k, _| matches!(k, MapKey::Key(_)));
+                self.empty_count = 0;
+            }
+            self.cleared = 0;
         }
     }
 }

@@ -46,7 +46,7 @@ impl MapIteratorLock {
 #[derive(Debug, Finalize, Trace, JsData)]
 pub(crate) struct MapIterator {
     iterated_map: Option<MapIteratorLock>,
-    next_index: usize,
+    next_index: u64,
     #[unsafe_ignore_trace]
     iteration_kind: PropertyNameKind,
 }
@@ -118,6 +118,7 @@ impl MapIterator {
                 let mut entries = obj.map.borrow_mut();
                 let entries = entries.data_mut();
                 let len = entries.full_len();
+                map_iterator.next_index = map_iterator.next_index.max(entries.first_index());
                 loop {
                     let element = entries
                         .get_index(map_iterator.next_index)

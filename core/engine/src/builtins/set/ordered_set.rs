@@ -1,5 +1,7 @@
 //! Implements a set type that preserves insertion order.
 
+#[cfg(test)]
+use crate::builtins::map::ordered_map::INDEX_READS;
 use crate::{
     JsData, JsValue,
     builtins::map::ordered_map::{CollectionLock, MapKey},
@@ -13,7 +15,12 @@ use std::{fmt::Debug, rc::Rc};
 pub struct OrderedSet {
     inner: IndexSet<MapKey>,
     lock: Option<Rc<()>>,
+    /// The number of empty elements in `inner`.
     empty_count: usize,
+    /// The number of elements that were cleared since the set is locked, whose indices are still taken.
+    ///
+    /// Nothing but time bounds it, so it and the indices are 64 bits wide on every target.
+    cleared: u64,
 }
 
 impl Clone for OrderedSet {
@@ -27,6 +34,7 @@ impl Clone for OrderedSet {
             inner,
             lock: None,
             empty_count: 0,
+            cleared: 0,
         }
     }
 }
@@ -61,14 +69,35 @@ impl OrderedSet {
             inner: IndexSet::with_capacity(capacity),
             lock: None,
             empty_count: 0,
+            cleared: 0,
         }
     }
 
-    /// Return the number of elements in the set, including empty elements.
+    /// Return the number of elements in the set, including empty elements and the ones that were
+    /// cleared while the set is locked.
     ///
     /// Computes in **O(1)** time.
     #[must_use]
-    pub fn full_len(&self) -> usize {
+    pub fn full_len(&self) -> u64 {
+        self.cleared + self.inner.len() as u64
+    }
+
+    /// The index of the first element that `clear` hasn't removed.
+    ///
+    /// Computes in **O(1)** time.
+    pub(crate) fn first_index(&self) -> u64 {
+        self.cleared
+    }
+
+    /// Acts as if so many elements had been cleared while the set is locked.
+    #[cfg(test)]
+    pub(crate) fn set_first_index(&mut self, index: u64) {
+        self.cleared = index;
+    }
+
+    /// The number of elements in the table, including empty ones.
+    #[cfg(test)]
+    pub(crate) fn table_len(&self) -> usize {
         self.inner.len()
     }
 
@@ -120,20 +149,14 @@ impl OrderedSet {
         }
     }
 
-    /// Removes all elements in the set, while preserving its capacity.
+    /// Removes all elements from the set.
+    ///
+    /// While the set is locked, the indices of the removed elements stay taken.
     pub fn clear(&mut self) {
-        if self.is_locked() {
-            let len = self.inner.len();
-            self.inner.clear();
-            for i in 0..len {
-                self.inner.insert(MapKey::Empty(i));
-            }
-            self.empty_count = len;
-        } else {
-            self.inner.clear();
-            self.inner.shrink_to_fit();
-            self.empty_count = 0;
-        }
+        self.cleared = if self.is_locked() { self.full_len() } else { 0 };
+        self.inner.clear();
+        self.inner.shrink_to_fit();
+        self.empty_count = 0;
     }
 
     /// Checks if a given value is present in the set
@@ -147,10 +170,14 @@ impl OrderedSet {
     }
 
     /// Get a key-value pair by index
-    /// Valid indices are 0 <= `index` < `self.len()`
+    /// Valid indices are 0 <= `index` < `self.full_len()`
     /// Computes in O(1) time.
     #[must_use]
-    pub fn get_index(&self, index: usize) -> Option<&JsValue> {
+    pub fn get_index(&self, index: u64) -> Option<&JsValue> {
+        #[cfg(test)]
+        INDEX_READS.set(INDEX_READS.get() + 1);
+
+        let index = usize::try_from(index.checked_sub(self.cleared)?).ok()?;
         if let MapKey::Key(value) = self.inner.get_index(index)? {
             Some(value)
         } else {
@@ -185,11 +212,14 @@ impl OrderedSet {
             .is_some_and(|lock| Rc::strong_count(lock) > 1)
     }
 
-    /// Removes all empty entries, unless the set is locked.
+    /// Removes all empty elements and gives the indices of cleared ones free, unless the set is locked.
     fn compact(&mut self) {
-        if self.empty_count > 0 && !self.is_locked() {
-            self.inner.retain(|k| matches!(k, MapKey::Key(_)));
-            self.empty_count = 0;
+        if (self.empty_count > 0 || self.cleared > 0) && !self.is_locked() {
+            if self.empty_count > 0 {
+                self.inner.retain(|k| matches!(k, MapKey::Key(_)));
+                self.empty_count = 0;
+            }
+            self.cleared = 0;
         }
     }
 }
