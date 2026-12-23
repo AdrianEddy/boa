@@ -959,6 +959,12 @@ impl Context {
     /// "clock cycles" have passed.
     #[allow(clippy::future_not_send)]
     pub(crate) async fn run_async_with_budget(&mut self, budget: u32) -> CompletionRecord {
+        if let Err(err) = self.check_native_stack()
+            && let ControlFlow::Break(record) = self.handle_error(err)
+        {
+            return record;
+        }
+
         let mut runtime_budget: u32 = budget;
 
         while let Some(byte) = self
@@ -994,6 +1000,12 @@ impl Context {
     }
 
     pub(crate) fn run(&mut self) -> CompletionRecord {
+        if let Err(err) = self.check_native_stack()
+            && let ControlFlow::Break(record) = self.handle_error(err)
+        {
+            return record;
+        }
+
         while let Some(byte) = self
             .vm
             .frame()
@@ -1034,6 +1046,15 @@ impl Context {
         }
         // Must throw if the stack size exceeds the defined maximum length.
         if self.vm.runtime_limits.stack_size_limit() <= self.vm.stack.stack.len() {
+            return Err(RuntimeLimitError::StackSize.into());
+        }
+
+        Ok(())
+    }
+
+    /// Checks that the host sees room on the native stack for another run of the VM.
+    fn check_native_stack(&self) -> JsResult<()> {
+        if self.host_hooks.is_native_stack_low() {
             return Err(RuntimeLimitError::StackSize.into());
         }
 

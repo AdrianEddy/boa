@@ -211,6 +211,37 @@ pub trait HostHooks {
         false
     }
 
+    /// Whether the native stack of the current thread is nearly full.
+    ///
+    /// ECMAScript code that calls itself through native code nests native calls: through
+    /// `Function.prototype.apply`, a callback of `Array.prototype.map`, an accessor, a generator or
+    /// `eval`. The [runtime limits][crate::vm::RuntimeLimits] count calls and values, but not the
+    /// bytes of the native stack. On a thread with a small stack, or deep within the host's own
+    /// calls, the stack can overflow before a limit is reached, and that ends the process.
+    ///
+    /// The engine asks this hook each time native code makes it run ECMAScript code: a function, a
+    /// generator, a script, a module or an `eval`. If the hook returns `true`, that code doesn't run,
+    /// though a script and an `eval` have made their declarations by then. Its caller gets a
+    /// [`RuntimeLimitError::StackSize`], which ECMAScript code can't catch.
+    ///
+    /// A recursion with no ECMAScript code in it doesn't ask and can still overflow the stack. Examples
+    /// are the text of deeply nested arrays, a long chain of proxies, and an array whose `join` is
+    /// `Array.prototype.toString`.
+    ///
+    /// # Requirements
+    ///
+    /// - It must return `true` early enough to leave room for what doesn't ask: the native
+    ///   functions of the engine and the host, and the parser and compiler for the code of an
+    ///   `eval`.
+    /// - It should be cheap, because every callback of a native function asks it.
+    ///
+    /// The default implementation returns `false`.
+    ///
+    /// [`RuntimeLimitError::StackSize`]: crate::error::RuntimeLimitError::StackSize
+    fn is_native_stack_low(&self) -> bool {
+        false
+    }
+
     /// Gets the current UTC time of the host, in milliseconds since epoch.
     ///
     /// Defaults to using [`OffsetDateTime::now_utc`] on all targets,

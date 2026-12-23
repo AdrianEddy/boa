@@ -431,11 +431,16 @@ impl ModuleLoader for SimpleModuleLoader {
                         let json_string = js_string!(json_content.as_str());
                         Module::parse_json(json_string, &mut context.borrow_mut()).map_err(
                             |err| {
+                                // An error that can't be caught doesn't come from the text.
+                                if !err.is_catchable() {
+                                    return err;
+                                }
                                 JsNativeError::syntax()
                                     .with_message(format!(
                                         "could not parse JSON module `{short_path}`"
                                     ))
                                     .with_cause(err)
+                                    .into()
                             },
                         )?
                     }
