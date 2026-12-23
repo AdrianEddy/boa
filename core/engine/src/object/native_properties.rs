@@ -5,7 +5,7 @@
 //! the others that depend on it. [`NativeProperties`] lets the data type answer for them instead: a read asks it, a write
 //! goes to it at once, and the object stores nothing.
 
-use std::marker::PhantomData;
+use std::{fmt, marker::PhantomData};
 
 use boa_gc::{Finalize, Trace};
 use thin_vec::ThinVec;
@@ -16,7 +16,7 @@ use super::{
         InternalMethodPropertyContext, InternalObjectMethods, ORDINARY_INTERNAL_METHODS,
         is_compatible_property_descriptor, ordinary_define_own_property, ordinary_delete,
         ordinary_get, ordinary_get_own_property, ordinary_has_property, ordinary_own_property_keys,
-        ordinary_set, ordinary_try_get,
+        ordinary_set,
     },
     shape::{
         SharedShape,
@@ -90,8 +90,8 @@ pub trait NativeProperties: NativeObject + Sized {
     /// The names of the native properties, in the order in which a script lists them. The index of a name is its
     /// property's number in all other methods.
     ///
-    /// They must be the same for all objects of one [`NativeObjectTemplate`], because the engine remembers a property's
-    /// number where a script reads it. None may be an array index (`"0"`).
+    /// They must be the same for all objects of one [`NativeObjectTemplate`] and never change, because the engine remembers
+    /// a property's number where a script reads it. No name may be there twice, and none may be an array index (`"0"`).
     fn names(&self) -> &[JsString];
 
     /// `[[Get]]`: the value of a native property.
@@ -103,6 +103,9 @@ pub trait NativeProperties: NativeObject + Sized {
 
     /// `[[Set]]`: writes a native property that is [writable][Self::attributes]. `false` refuses the write, which is a
     /// `TypeError` in strict code.
+    ///
+    /// The conversion of the value can run a script that uses the object, so nothing of the object may be borrowed while
+    /// the context is used. This is so for all methods that get a context.
     ///
     /// # Errors
     ///
@@ -125,7 +128,9 @@ pub trait NativeProperties: NativeObject + Sized {
     /// both, which is a `TypeError` for `Object.defineProperty`, `Object.freeze` and `Object.seal`.
     ///
     /// The engine has checked already that the present attributes allow the change. An accessor never gets here, it is
-    /// refused. By default the value is written and a change of the attributes is refused.
+    /// refused, and neither does a definition that leaves a read-only property as it is. After `true`,
+    /// [`attributes`][Self::attributes] must give the attributes asked for. By default the value of a writable property is
+    /// written, and any other change is refused.
     ///
     /// # Errors
     ///
@@ -140,11 +145,18 @@ pub trait NativeProperties: NativeObject + Sized {
         if object.borrow().data().attributes(index) != attributes {
             return Ok(false);
         }
-        value.map_or(Ok(true), |value| Self::set(object, index, value, context))
+        match value {
+            None => Ok(true),
+            Some(value) if attributes.contains(Attribute::WRITABLE) => {
+                Self::set(object, index, value, context)
+            }
+            Some(_) => Ok(false),
+        }
     }
 
     /// `[[Delete]]`: what `delete` answers for a native property that is configurable. The object keeps the property
-    /// whatever the answer is; `false`, the default, is a `TypeError` in strict code.
+    /// whatever the answer is; `false`, the default, is a `TypeError` in strict code. It is not asked for an object that
+    /// is not extensible, where only a property that is gone can be answered with `true`.
     ///
     /// # Errors
     ///
@@ -156,16 +168,21 @@ pub trait NativeProperties: NativeObject + Sized {
     /// `[[OwnPropertyKeys]]`: whether a script that lists the object's properties (`Object.keys`, `for` … `in`, a spread)
     /// finds the native ones. They are there in any case; an object whose value has gone can leave them out.
     ///
-    /// A property that was once described as not configurable must stay listed.
-    fn are_listed(_object: &JsObject<Self>, _context: &mut Context) -> bool {
-        true
+    /// It is not asked for an object that is not extensible, which has to list all its properties. A property that was once
+    /// described as not configurable must stay listed.
+    ///
+    /// # Errors
+    ///
+    /// An error is thrown on to the script.
+    fn are_listed(_object: &JsObject<Self>, _context: &mut Context) -> JsResult<bool> {
+        Ok(true)
     }
 }
 
 /// What objects with the same [native properties][NativeProperties] have in common.
 ///
 /// A host makes one for each set of names and prototype, and all objects from it.
-#[derive(Debug, Clone, Trace, Finalize)]
+#[derive(Trace, Finalize)]
 pub struct NativeObjectTemplate<T: NativeProperties> {
     /// A shape with a root of its own. All shapes that come from it belong to objects of this template, so an inline cache
     /// that finds one knows whom to ask for the native property that it remembers.
@@ -175,12 +192,29 @@ pub struct NativeObjectTemplate<T: NativeProperties> {
     data: PhantomData<fn() -> T>,
 }
 
+// Derived, these two would ask the same of the data type.
+impl<T: NativeProperties> Clone for NativeObjectTemplate<T> {
+    fn clone(&self) -> Self {
+        Self {
+            shape: self.shape.clone(),
+            data: PhantomData,
+        }
+    }
+}
+
+impl<T: NativeProperties> fmt::Debug for NativeObjectTemplate<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NativeObjectTemplate")
+            .field("shape", &self.shape)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<T: NativeProperties> NativeObjectTemplate<T> {
     const INTERNAL_METHODS: &'static InternalObjectMethods = &InternalObjectMethods {
         __get_own_property__: native_get_own_property::<T>,
         __define_own_property__: native_define_own_property::<T>,
         __has_property__: native_has_property::<T>,
-        __try_get__: native_try_get::<T>,
         __get__: native_get::<T>,
         __set__: native_set::<T>,
         __delete__: native_delete::<T>,
@@ -204,6 +238,13 @@ impl<T: NativeProperties> NativeObjectTemplate<T> {
     /// Creates an object with the given data.
     #[must_use]
     pub fn create(&self, data: T) -> JsObject {
+        debug_assert!(
+            data.names().iter().enumerate().all(|(index, name)| {
+                matches!(PropertyKey::from(name.clone()), PropertyKey::String(_))
+                    && !data.names()[..index].contains(name)
+            }),
+            "a name of a native property is an array index or there twice"
+        );
         JsObject::from_object_and_vtable(
             Object {
                 data: ObjectData::new(data),
@@ -238,8 +279,10 @@ fn index_of<T: NativeProperties>(obj: &JsObject, key: &PropertyKey) -> Option<us
 
 /// Lets the inline cache remember the number of a native property.
 fn remember(index: usize, slot: &mut Slot) {
-    if slot.attributes.contains(SlotAttributes::PROTOTYPE) {
-        // The read or write began at an object that inherits from this one, whose shape knows nothing of the property.
+    let elsewhere = SlotAttributes::PROTOTYPE.union(SlotAttributes::NOT_CACHEABLE);
+    if slot.attributes.intersects(elsewhere) {
+        // The read or write began at an object that inherits from this one, or at a proxy for it. The cache would remember
+        // the shape of that object, which says nothing of the property.
         slot.attributes |= SlotAttributes::NOT_CACHEABLE;
     } else {
         *slot = Slot {
@@ -285,20 +328,6 @@ fn native_get<T: NativeProperties>(
     };
     remember(index, context.slot());
     T::get(typed(obj), index, context)
-}
-
-fn native_try_get<T: NativeProperties>(
-    obj: &JsObject,
-    key: &PropertyKey,
-    receiver: JsValue,
-    context: &mut InternalMethodPropertyContext<'_>,
-) -> JsResult<Option<JsValue>> {
-    let Some(index) = index_of::<T>(obj, key) else {
-        return ordinary_try_get(obj, key, receiver, context);
-    };
-    // Only a name of the global object is looked up like this, and its inline cache knows no native properties.
-    context.slot().attributes |= SlotAttributes::NOT_CACHEABLE;
-    T::get(typed(obj), index, context).map(Some)
 }
 
 fn native_set<T: NativeProperties>(
@@ -347,14 +376,17 @@ fn native_get_own_property<T: NativeProperties>(
     let object = typed::<T>(obj);
     let value = T::get(object, index, context)?;
     let attributes = object.borrow().data().attributes(index);
-    Ok(Some(
-        PropertyDescriptor::builder()
-            .value(value)
-            .writable(attributes.contains(Attribute::WRITABLE))
-            .enumerable(attributes.contains(Attribute::ENUMERABLE))
-            .configurable(attributes.contains(Attribute::CONFIGURABLE))
-            .build(),
-    ))
+    Ok(Some(describe(value, attributes)))
+}
+
+/// The descriptor of a native property with this value and these attributes.
+fn describe(value: JsValue, attributes: Attribute) -> PropertyDescriptor {
+    PropertyDescriptor::builder()
+        .value(value)
+        .writable(attributes.contains(Attribute::WRITABLE))
+        .enumerable(attributes.contains(Attribute::ENUMERABLE))
+        .configurable(attributes.contains(Attribute::CONFIGURABLE))
+        .build()
 }
 
 fn native_define_own_property<T: NativeProperties>(
@@ -366,14 +398,20 @@ fn native_define_own_property<T: NativeProperties>(
     let Some(index) = index_of::<T>(obj, key) else {
         return ordinary_define_own_property(obj, key, desc, context);
     };
-    let current = native_get_own_property::<T>(obj, key, context)?;
-    if desc.is_accessor_descriptor()
-        || !is_compatible_property_descriptor(true, desc.clone(), current)
-    {
+    if desc.is_accessor_descriptor() {
         return Ok(false);
     }
+    if desc.is_empty() {
+        return Ok(true);
+    }
     let object = typed::<T>(obj);
-    let mut attributes = object.borrow().data().attributes(index);
+    let present = T::get(object, index, context)?;
+    let current = describe(present.clone(), object.borrow().data().attributes(index));
+    if !is_compatible_property_descriptor(true, desc.clone(), Some(current)) {
+        return Ok(false);
+    }
+    let present_attributes = object.borrow().data().attributes(index);
+    let mut attributes = present_attributes;
     for (attribute, given) in [
         (Attribute::WRITABLE, desc.writable()),
         (Attribute::ENUMERABLE, desc.enumerable()),
@@ -383,7 +421,14 @@ fn native_define_own_property<T: NativeProperties>(
             attributes.set(attribute, given);
         }
     }
-    T::define(object, index, desc.value().cloned(), attributes, context)
+    let value = desc.value();
+    if attributes == present_attributes
+        && !attributes.contains(Attribute::WRITABLE)
+        && value.is_none_or(|value| JsValue::same_value(value, &present))
+    {
+        return Ok(true);
+    }
+    T::define(object, index, value.cloned(), attributes, context)
 }
 
 fn native_delete<T: NativeProperties>(
@@ -396,7 +441,8 @@ fn native_delete<T: NativeProperties>(
     };
     let object = typed::<T>(obj);
     let attributes = object.borrow().data().attributes(index);
-    if !attributes.contains(Attribute::CONFIGURABLE) {
+    // The property stays, which a `true` must not hide where the object can't get a property back.
+    if !attributes.contains(Attribute::CONFIGURABLE) || !obj.extensible() {
         return Ok(false);
     }
     T::delete(object, index, context)
@@ -406,8 +452,9 @@ fn native_own_property_keys<T: NativeProperties>(
     obj: &JsObject,
     context: &mut Context,
 ) -> JsResult<Vec<PropertyKey>> {
+    let listed = !obj.extensible() || T::are_listed(typed(obj), context)?;
     let mut keys = ordinary_own_property_keys(obj, context)?;
-    if !T::are_listed(typed(obj), context) {
+    if !listed {
         return Ok(keys);
     }
     // The native properties are there from the start, so they come first among the strings, behind the array indices.

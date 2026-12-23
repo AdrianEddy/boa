@@ -830,31 +830,43 @@ fn native_property_inline_cache() -> JsResult<()> {
         }
 
         fn set(_: &JsObject<Self>, _: usize, _: JsValue, _: &mut Context) -> JsResult<bool> {
-            Ok(false)
+            Ok(true)
         }
     }
 
     let context = &mut Context::default();
-    let function = context.eval(Source::from_bytes("(function (o) { return o.test; })"))?;
-    let (function, code) = get_codeblock(&function).unwrap();
     let pairs = NativeObjectTemplate::new(None);
+    let proxy = context.eval(Source::from_bytes("(o) => new Proxy(o, {})"))?;
+    let proxy = proxy.as_object().unwrap();
 
-    // An object that inherits the property isn't remembered, its shape says nothing of the property.
-    let heir = JsObject::from_proto_and_data(pairs.create(Pair), OrdinaryObject);
-    let value = function.call(&JsValue::undefined(), &[heir.into()], context)?;
-    assert_eq!(value, JsValue::new(1));
-    assert_eq!(code.ic[0].entries.borrow().len(), 0);
+    // The read `test` and the write: the entry, and the value of the call.
+    for (source, expected) in [
+        ("(function (o) { return o.test; })", JsValue::new(1)),
+        ("(function (o) { o.test = 5; })", JsValue::undefined()),
+    ] {
+        let function = context.eval(Source::from_bytes(source))?;
+        let (function, code) = get_codeblock(&function).unwrap();
 
-    // One entry serves all objects of a template.
-    for _ in 0..3 {
-        let pair = pairs.create(Pair);
-        let value = function.call(&JsValue::undefined(), &[pair.into()], context)?;
-        assert_eq!(value, JsValue::new(1));
+        // An object that inherits the property isn't remembered, nor is a proxy: their shapes say nothing of the property.
+        let heir = JsObject::from_proto_and_data(pairs.create(Pair), OrdinaryObject);
+        let proxy = proxy.call(&JsValue::undefined(), &[pairs.create(Pair).into()], context)?;
+        for object in [heir.into(), proxy] {
+            let value = function.call(&JsValue::undefined(), &[object], context)?;
+            assert_eq!(value, expected);
+            assert_eq!(code.ic[0].entries.borrow().len(), 0, "{source}");
+        }
+
+        // One entry serves all objects of a template.
+        for _ in 0..3 {
+            let pair = pairs.create(Pair);
+            let value = function.call(&JsValue::undefined(), &[pair.into()], context)?;
+            assert_eq!(value, expected);
+        }
+        let entries = code.ic[0].entries.borrow();
+        assert_eq!(entries.len(), 1, "{source}");
+        assert_eq!(entries[0].slot.index, 1);
+        assert!(entries[0].slot.attributes.contains(SlotAttributes::NATIVE));
     }
-    let entries = code.ic[0].entries.borrow();
-    assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].slot.index, 1);
-    assert!(entries[0].slot.attributes.contains(SlotAttributes::NATIVE));
 
     Ok(())
 }

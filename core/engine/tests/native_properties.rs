@@ -10,19 +10,20 @@ use boa_engine::{
 use boa_gc::{Finalize, Trace};
 use std::rc::Rc;
 
-/// A span: `end` follows from the other two. It can be frozen.
+/// A span: `end` follows from the other two, so none of them can be written once one is read-only.
 #[derive(Debug, Trace, Finalize, JsData)]
 struct Span {
     start: f64,
     length: f64,
-    frozen: bool,
+    #[unsafe_ignore_trace]
+    attributes: [Attribute; 3],
 }
 
 impl Span {
     const NEW: Self = Self {
         start: 1.0,
         length: 2.0,
-        frozen: false,
+        attributes: [Attribute::all(); 3],
     };
 }
 
@@ -49,6 +50,13 @@ impl NativeProperties for Span {
         let value = value.to_number(context)?;
         let mut object = object.borrow_mut();
         let span = object.data_mut();
+        if !span
+            .attributes
+            .iter()
+            .all(|a| a.contains(Attribute::WRITABLE))
+        {
+            return Ok(false);
+        }
         match index {
             0 => span.start = value,
             1 => span.length = value,
@@ -57,12 +65,8 @@ impl NativeProperties for Span {
         Ok(true)
     }
 
-    fn attributes(&self, _: usize) -> Attribute {
-        if self.frozen {
-            Attribute::ENUMERABLE
-        } else {
-            Attribute::all()
-        }
+    fn attributes(&self, index: usize) -> Attribute {
+        self.attributes[index]
     }
 
     fn define(
@@ -72,10 +76,12 @@ impl NativeProperties for Span {
         attributes: Attribute,
         context: &mut Context,
     ) -> JsResult<bool> {
-        if let Some(value) = value {
-            Self::set(object, index, value, context)?;
+        if let Some(value) = value
+            && !Self::set(object, index, value, context)?
+        {
+            return Ok(false);
         }
-        object.borrow_mut().data_mut().frozen |= !attributes.contains(Attribute::WRITABLE);
+        object.borrow_mut().data_mut().attributes[index] = attributes;
         Ok(true)
     }
 
@@ -112,8 +118,8 @@ impl NativeProperties for Named {
         Ok(true)
     }
 
-    fn are_listed(object: &JsObject<Self>, _: &mut Context) -> bool {
-        object.borrow().data().listed
+    fn are_listed(object: &JsObject<Self>, _: &mut Context) -> JsResult<bool> {
+        Ok(object.borrow().data().listed)
     }
 }
 
@@ -125,7 +131,8 @@ fn eval(source: &str) -> JsResult<JsValue> {
     let object = context.intrinsics().constructors().object().prototype();
     let proto = JsObject::from_proto_and_data(object, ());
     let spans = NativeObjectTemplate::new(Some(proto.clone()));
-    let numbers = NativeObjectTemplate::new(Some(proto.clone()));
+    // `Named` is no `Clone`, and its template is.
+    let numbers = NativeObjectTemplate::new(Some(proto.clone())).clone();
     let named = |listed| {
         numbers.create(Named {
             names: vec![js_string!("id"), js_string!("start")],
@@ -285,6 +292,137 @@ fn a_definition_goes_to_the_data() {
 }
 
 #[test]
+fn the_attributes_are_the_types() {
+    check(&[
+        (
+            "Object.seal(a); a.start = 5; return [Object.isSealed(a), Object.isFrozen(a), a.start]",
+            "[true,false,5]",
+        ),
+        (
+            "Object.defineProperty(a, 'start', { enumerable: false }); return [Object.keys(a), 'start' in a]",
+            r#"[["length","end"],true]"#,
+        ),
+        (
+            "Object.defineProperty(a, 'end', { value: 9, writable: false }); a.start = 5; return a",
+            r#"{"start":1,"length":8,"end":9}"#,
+        ),
+    ]);
+}
+
+/// A number that is read-only from the start, with the default of `define`. Nothing may ask it for a write.
+#[derive(Debug, Trace, Finalize, JsData)]
+struct ReadOnly {
+    #[unsafe_ignore_trace]
+    attributes: Attribute,
+}
+
+impl NativeProperties for ReadOnly {
+    fn names(&self) -> &[JsString] {
+        const NAMES: &[JsString] = &[js_string!("x")];
+        NAMES
+    }
+
+    fn get(_: &JsObject<Self>, _: usize, _: &mut Context) -> JsResult<JsValue> {
+        Ok(42.into())
+    }
+
+    fn set(_: &JsObject<Self>, _: usize, _: JsValue, _: &mut Context) -> JsResult<bool> {
+        panic!("a write of a read-only property")
+    }
+
+    fn attributes(&self, _: usize) -> Attribute {
+        self.attributes
+    }
+}
+
+#[test]
+fn a_definition_that_changes_nothing_is_no_write() {
+    let cases = [
+        ("{ value: 42 }", true, true),
+        ("Object.getOwnPropertyDescriptor(o, 'x')", true, true),
+        ("{}", true, true),
+        ("{ enumerable: true }", true, true),
+        ("{ value: 43 }", false, false),
+        ("{ writable: true }", false, false),
+        ("{ get() { return 42 } }", false, false),
+    ];
+    for (definition, fixed, configurable) in cases {
+        for (more, expected) in [
+            (Attribute::empty(), fixed),
+            (Attribute::CONFIGURABLE, configurable),
+        ] {
+            let context = &mut Context::default();
+            let object = NativeObjectTemplate::new(None).create(ReadOnly {
+                attributes: Attribute::ENUMERABLE | more,
+            });
+            context
+                .register_global_property(js_string!("o"), object, Attribute::all())
+                .expect("a fresh global");
+            let source = format!("Reflect.defineProperty(o, 'x', {definition})");
+            let value = context.eval(Source::from_bytes(&source));
+            assert_eq!(
+                value.ok(),
+                Some(JsValue::new(expected)),
+                "{definition}, {more:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_proxy_leaves_nothing_in_the_inline_cache() {
+    // A proxy forwards what its handler has no trap for, and it has the shape of `{}`.
+    check(&[
+        (
+            "const p = new Proxy(a, {}), read = (o) => o.start; return [read(p), read(p), read({}) === undefined, read({ start: 4 }), read(a)]",
+            "[1,1,true,4,1]",
+        ),
+        (
+            "const p = new Proxy(a, {}), write = (o) => { o.start = 5; return o }; write(p); write(p); return [a.start, write({}), write({})]",
+            r#"[5,{"start":5},{"start":5}]"#,
+        ),
+        (
+            "const o = { __proto__: a, read() { return super.start }, write(v) { super.start = v } }; const r = [o.read(), o.read()]; o.write(6); o.write(7);
+             r.push(a.start); Object.setPrototypeOf(o, new Proxy(b, {})); o.write(8); o.write(9); r.push(o.read(), o.read(), b.start);
+             Object.setPrototypeOf(o, {}); o.write(3); r.push(o.read() === undefined, o.start); return r",
+            "[1,1,7,9,9,9,true,3]",
+        ),
+    ]);
+}
+
+#[test]
+fn an_object_that_is_not_extensible_keeps_its_word() {
+    check(&[
+        // What stays is not said to be deleted.
+        (
+            "Object.preventExtensions(a); const p = new Proxy(a, { deleteProperty: (t, k) => Reflect.deleteProperty(t, k) });
+             return [delete a.start, delete p.start, a.start]",
+            "[false,false,1]",
+        ),
+        // What is there is listed, so that nothing is taken for frozen that isn't.
+        (
+            "try { Object.freeze(hidden) } catch (e) { return [e.name, Object.isFrozen(hidden), Object.keys(hidden)] }",
+            r#"["TypeError",false,["id","start"]]"#,
+        ),
+        (
+            "Object.preventExtensions(hidden); return Reflect.ownKeys(new Proxy(hidden, { ownKeys: () => ['id', 'start'] }))",
+            r#"["id","start"]"#,
+        ),
+    ]);
+}
+
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "there twice")]
+fn a_name_is_there_once() {
+    drop(NativeObjectTemplate::new(None).create(Named {
+        names: vec![js_string!("id"), js_string!("id")],
+        values: vec![1.0, 2.0],
+        listed: true,
+    }));
+}
+
+#[test]
 fn a_native_property_cannot_go() {
     check(&[
         ("return [delete a.start, a.start]", "[true,1]"),
@@ -379,6 +517,16 @@ fn a_look_for_a_name_does_not_ask_for_the_value() {
     let mut eval = |source: &str| context.eval(Source::from_bytes(source));
     assert_eq!(eval("'name' in object").ok(), Some(JsValue::new(true)));
     assert!(eval("object.name").is_err());
+    // Neither does a definition that can be answered without it.
+    let mut define = |descriptor: &str| {
+        eval(&format!(
+            "Reflect.defineProperty(object, 'name', {descriptor})"
+        ))
+        .ok()
+    };
+    assert_eq!(define("{ get() {} }"), Some(JsValue::new(false)));
+    assert_eq!(define("{}"), Some(JsValue::new(true)));
+    assert_eq!(define("{ value: 1 }"), None);
 }
 
 #[test]

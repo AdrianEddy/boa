@@ -152,6 +152,8 @@ impl Clone for GcErased {
 }
 
 /// A garbage-collected pointer type over an immutable value.
+// This has to be `#[repr(transparent)]` for `cast_ref_unchecked`: a `Gc` has the same layout whatever it points to.
+#[repr(transparent)]
 pub struct Gc<T: Trace + ?Sized + 'static> {
     pub(crate) inner_ptr: NonNull<GcBox<T>>,
     pub(crate) marker: PhantomData<Rc<T>>,
