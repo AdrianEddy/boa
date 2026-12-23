@@ -955,6 +955,20 @@ fn array_sort() {
 }
 
 #[test]
+fn at_with_an_index_below_all_integers() {
+    // The index is clamped to the smallest `i64`, which has no positive counterpart.
+    run_test_actions([
+        TestAction::assert("[1, 2, 3].at(-1e19) === undefined"),
+        TestAction::assert("[1, 2, 3].at(-(2 ** 63)) === undefined"),
+        TestAction::assert("'abc'.at(-1e19) === undefined"),
+        TestAction::assert("'abc'.at(-(2 ** 63)) === undefined"),
+        TestAction::assert("new Uint8Array([1, 2, 3]).at(-1e19) === undefined"),
+        TestAction::assert("[1, 2, 3].at(-3) === 1 && 'abc'.at(-3) === 'a'"),
+        TestAction::assert("[1, 2, 3].at(-4) === undefined && 'abc'.at(-4) === undefined"),
+    ]);
+}
+
+#[test]
 fn array_of_neg_zero() {
     run_test_actions([
         TestAction::run("let arr = [-0, -0, -0, -0];"),
