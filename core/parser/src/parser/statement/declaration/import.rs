@@ -16,7 +16,7 @@ use crate::{
         cursor::Cursor,
         statement::{
             BindingIdentifier,
-            declaration::{FromClause, WithClause},
+            declaration::{FromClause, WithClause, parse_specifiers},
         },
     },
     source::ReadChar,
@@ -204,52 +204,7 @@ where
     type Output = Box<[AstImportSpecifier]>;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
-        cursor.expect(Punctuator::OpenBlock, "import declaration", interner)?;
-
-        let mut list = Vec::new();
-
-        loop {
-            let tok = cursor.peek(0, interner).or_abrupt()?;
-            match tok.kind() {
-                TokenKind::Punctuator(Punctuator::CloseBlock) => {
-                    cursor.advance(interner);
-                    break;
-                }
-                TokenKind::Punctuator(Punctuator::Comma) => {
-                    if list.is_empty() {
-                        return Err(Error::expected(
-                            [
-                                Punctuator::CloseBlock.to_string(),
-                                "string literal".to_owned(),
-                                "identifier".to_owned(),
-                            ],
-                            tok.to_string(interner),
-                            tok.span(),
-                            "import declaration",
-                        ));
-                    }
-                    cursor.advance(interner);
-                }
-                TokenKind::StringLiteral(_)
-                | TokenKind::IdentifierName(_)
-                | TokenKind::Keyword(_) => {
-                    list.push(ImportSpecifier.parse(cursor, interner)?);
-                }
-                _ => {
-                    return Err(Error::expected(
-                        [
-                            Punctuator::CloseBlock.to_string(),
-                            Punctuator::Comma.to_string(),
-                        ],
-                        tok.to_string(interner),
-                        tok.span(),
-                        "import declaration",
-                    ));
-                }
-            }
-        }
-
-        Ok(list.into_boxed_slice())
+        parse_specifiers(ImportSpecifier, "import declaration", cursor, interner)
     }
 }
 

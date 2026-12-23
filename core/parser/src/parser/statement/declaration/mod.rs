@@ -170,6 +170,68 @@ where
     }
 }
 
+/// Parses the specifiers of an import or export between braces.
+///
+/// One comma separates two of them, and one can follow the last.
+///
+/// More information:
+///  - [ECMAScript specification][spec]
+///
+/// [spec]: https://tc39.es/ecma262/#prod-NamedExports
+fn parse_specifiers<R, P>(
+    specifier: P,
+    context: &'static str,
+    cursor: &mut Cursor<R>,
+    interner: &mut Interner,
+) -> ParseResult<Box<[P::Output]>>
+where
+    R: ReadChar,
+    P: TokenParser<R> + Copy,
+{
+    cursor.expect(Punctuator::OpenBlock, context, interner)?;
+
+    let mut list = Vec::new();
+
+    while cursor.next_if(Punctuator::CloseBlock, interner)?.is_none() {
+        let tok = cursor.peek(0, interner).or_abrupt()?;
+        if !matches!(
+            tok.kind(),
+            TokenKind::StringLiteral(_) | TokenKind::IdentifierName(_) | TokenKind::Keyword(_)
+        ) {
+            return Err(Error::expected(
+                [
+                    Punctuator::CloseBlock.to_string(),
+                    "string literal".to_owned(),
+                    "identifier".to_owned(),
+                ],
+                tok.to_string(interner),
+                tok.span(),
+                context,
+            ));
+        }
+        list.push(specifier.parse(cursor, interner)?);
+
+        let tok = cursor.next(interner).or_abrupt()?;
+        match tok.kind() {
+            TokenKind::Punctuator(Punctuator::Comma) => {}
+            TokenKind::Punctuator(Punctuator::CloseBlock) => break,
+            _ => {
+                return Err(Error::expected(
+                    [
+                        Punctuator::CloseBlock.to_string(),
+                        Punctuator::Comma.to_string(),
+                    ],
+                    tok.to_string(interner),
+                    tok.span(),
+                    context,
+                ));
+            }
+        }
+    }
+
+    Ok(list.into_boxed_slice())
+}
+
 /// Parses an optional `with` clause for import attributes.
 ///
 /// More information:

@@ -28,6 +28,7 @@ use boa_interner::{Interner, Sym};
 use super::{
     Declaration, FromClause, FunctionDeclaration, WithClause,
     hoistable::{AsyncFunctionDeclaration, AsyncGeneratorDeclaration, GeneratorDeclaration},
+    parse_specifiers,
 };
 
 /// Parses an export declaration.
@@ -242,52 +243,7 @@ where
     type Output = Box<[boa_ast::declaration::ExportSpecifier]>;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
-        cursor.expect(Punctuator::OpenBlock, "export declaration", interner)?;
-
-        let mut list = Vec::new();
-
-        loop {
-            let tok = cursor.peek(0, interner).or_abrupt()?;
-            match tok.kind() {
-                TokenKind::Punctuator(Punctuator::CloseBlock) => {
-                    cursor.advance(interner);
-                    break;
-                }
-                TokenKind::Punctuator(Punctuator::Comma) => {
-                    if list.is_empty() {
-                        return Err(Error::expected(
-                            [
-                                Punctuator::CloseBlock.to_string(),
-                                "string literal".to_owned(),
-                                "identifier".to_owned(),
-                            ],
-                            tok.to_string(interner),
-                            tok.span(),
-                            "export declaration",
-                        ));
-                    }
-                    cursor.advance(interner);
-                }
-                TokenKind::StringLiteral(_)
-                | TokenKind::IdentifierName(_)
-                | TokenKind::Keyword(_) => {
-                    list.push(ExportSpecifier.parse(cursor, interner)?);
-                }
-                _ => {
-                    return Err(Error::expected(
-                        [
-                            Punctuator::CloseBlock.to_string(),
-                            Punctuator::Comma.to_string(),
-                        ],
-                        tok.to_string(interner),
-                        tok.span(),
-                        "export declaration",
-                    ));
-                }
-            }
-        }
-
-        Ok(list.into_boxed_slice())
+        parse_specifiers(ExportSpecifier, "export declaration", cursor, interner)
     }
 }
 

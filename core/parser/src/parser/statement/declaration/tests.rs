@@ -552,6 +552,50 @@ fn module_ends_without_semicolon() {
     }
 }
 
+/// One comma separates the specifiers of an import or export, and one can follow the last.
+#[test]
+fn module_specifiers_are_separated_by_commas() {
+    let parse = |text: &str| {
+        Parser::new(Source::from_bytes(text)).parse_module(
+            &boa_ast::scope::Scope::new_global(),
+            &mut Interner::default(),
+        )
+    };
+    for list in ["{}", "{ a }", "{ a, }", "{ a, b }", "{ a as c, b as d, }"] {
+        for text in [
+            format!("let a, b; export {list};"),
+            format!("export {list} from 'module';"),
+            format!("import {list} from 'module';"),
+        ] {
+            assert!(parse(&text).is_ok(), "{text}");
+        }
+    }
+    for list in [
+        "{ , }",
+        "{ , a }",
+        "{ a,, }",
+        "{ a,, b }",
+        "{ a b }",
+        "{ a as c b }",
+    ] {
+        for text in [
+            format!("let a, b; export {list};"),
+            format!("export {list} from 'module';"),
+            format!("import {list} from 'module';"),
+        ] {
+            assert!(parse(&text).is_err(), "{text}");
+        }
+    }
+    // Behind the list.
+    for text in [
+        "let a; export { a } export { a as b }",
+        "let a; export { a } from",
+        "let a; export { a } 'module'",
+    ] {
+        assert!(parse(text).is_err(), "{text}");
+    }
+}
+
 /// Checks import declaration with a single attribute.
 #[test]
 fn import_with_single_attribute() {
