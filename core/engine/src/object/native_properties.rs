@@ -34,6 +34,8 @@ use crate::{
 /// of the object, so [`get`][Self::get] is asked at each read. An object that inherits from such an object writes through to
 /// it, as through an inherited setter. All other properties of the object are ordinary ones.
 ///
+/// [`JsValue::to_json`] and [`JsValue::display`] look at the slots alone, so they leave the native properties out.
+///
 /// Objects are made by a [`NativeObjectTemplate`].
 ///
 /// # Examples
@@ -119,7 +121,8 @@ pub trait NativeProperties: NativeObject + Sized {
 
     /// The attributes of a native property.
     ///
-    /// A property that was once described as neither writable nor configurable must keep its value and its attributes.
+    /// A property that was once described as not configurable must stay so, and as enumerable as it was. All that can change
+    /// is that it becomes read-only, and then it must keep its value too.
     fn attributes(&self, _index: usize) -> Attribute {
         Attribute::all()
     }
@@ -441,11 +444,12 @@ fn native_delete<T: NativeProperties>(
     };
     let object = typed::<T>(obj);
     let attributes = object.borrow().data().attributes(index);
-    // The property stays, which a `true` must not hide where the object can't get a property back.
+    // The property stays, which a `true` must not hide where the object can't get a property back. The type can have made the
+    // object non-extensible.
     if !attributes.contains(Attribute::CONFIGURABLE) || !obj.extensible() {
         return Ok(false);
     }
-    T::delete(object, index, context)
+    Ok(T::delete(object, index, context)? && obj.extensible())
 }
 
 fn native_own_property_keys<T: NativeProperties>(

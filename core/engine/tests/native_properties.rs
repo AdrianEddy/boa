@@ -563,10 +563,21 @@ fn a_look_for_a_name_does_not_ask_for_the_value() {
     assert_eq!(define("{ value: 1 }"), None);
 }
 
-/// A type that changes its object while it is asked: a read gives the object an ordinary property, and a listing makes it
-/// non-extensible.
+/// A type that changes its object while it is asked: a read gives the object an ordinary property, and a listing and a
+/// `delete` make it non-extensible.
 #[derive(Debug, Trace, Finalize, JsData)]
 struct Restless;
+
+impl Restless {
+    fn close(object: &JsObject<Self>, context: &mut Context) -> JsResult<()> {
+        let constructor = context.intrinsics().constructors().object().constructor();
+        let prevent = constructor.get(js_string!("preventExtensions"), context)?;
+        let prevent = prevent.as_callable().expect("a function");
+        let object = object.clone().upcast().into();
+        prevent.call(&JsValue::undefined(), &[object], context)?;
+        Ok(())
+    }
+}
 
 impl NativeProperties for Restless {
     fn names(&self) -> &[JsString] {
@@ -585,12 +596,13 @@ impl NativeProperties for Restless {
     }
 
     fn are_listed(object: &JsObject<Self>, context: &mut Context) -> JsResult<bool> {
-        let constructor = context.intrinsics().constructors().object().constructor();
-        let prevent = constructor.get(js_string!("preventExtensions"), context)?;
-        let prevent = prevent.as_callable().expect("a function");
-        let object = object.clone().upcast().into();
-        prevent.call(&JsValue::undefined(), &[object], context)?;
+        Self::close(object, context)?;
         Ok(false)
+    }
+
+    fn delete(object: &JsObject<Self>, _: usize, context: &mut Context) -> JsResult<bool> {
+        Self::close(object, context)?;
+        Ok(true)
     }
 }
 
@@ -598,7 +610,7 @@ impl NativeProperties for Restless {
 fn a_type_can_change_its_object_while_it_is_asked() {
     let context = &mut Context::default();
     let template = NativeObjectTemplate::new(None);
-    for name in ["o", "p", "q"] {
+    for name in ["o", "p", "q", "s"] {
         context
             .register_global_property(
                 JsString::from(name),
@@ -617,6 +629,11 @@ fn a_type_can_change_its_object_while_it_is_asked() {
         (
             "[Reflect.ownKeys(q), Object.isExtensible(q)].join()",
             "x,false",
+        ),
+        // Nor does it say of a property that stays that it is deleted.
+        (
+            "[delete s.x, Object.isExtensible(s), s.x].join()",
+            "false,false,1",
         ),
     ] {
         let value = context.eval(Source::from_bytes(source)).expect("a value");

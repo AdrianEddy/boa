@@ -866,6 +866,29 @@ fn native_property_inline_cache() -> JsResult<()> {
         assert_eq!(entries.len(), 1, "{source}");
         assert_eq!(entries[0].slot.index, 1);
         assert!(entries[0].slot.attributes.contains(SlotAttributes::NATIVE));
+        drop(entries);
+
+        // An object whose shape has become its own has an entry of its own, which stays right when the object gets an ordinary
+        // property, as such a shape changes in place.
+        let single = pairs.create(Pair);
+        while !single.borrow().shape().is_unique() {
+            assert!(single.set_prototype(Some(JsObject::with_null_proto())));
+        }
+        for adds in [false, true] {
+            if adds {
+                single.create_data_property(js_string!("more"), 7, context)?;
+            }
+            for _ in 0..2 {
+                let value =
+                    function.call(&JsValue::undefined(), &[single.clone().into()], context)?;
+                assert_eq!(value, expected);
+            }
+        }
+        assert!(single.borrow().shape().is_unique());
+        let entries = code.ic[0].entries.borrow();
+        assert_eq!(entries.len(), 2, "{source}");
+        assert_eq!(entries[1].slot.index, 1);
+        assert!(entries[1].slot.attributes.contains(SlotAttributes::NATIVE));
     }
 
     Ok(())
