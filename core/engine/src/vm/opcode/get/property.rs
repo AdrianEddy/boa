@@ -41,7 +41,16 @@ fn get_by_name<const LENGTH: bool>(
     let ic = &context.vm.frame().code_block().ic[usize::from(index)];
     let object_borrowed = object.borrow();
     if is_ordinary && let Some((shape, slot)) = ic.get(object_borrowed.shape()) {
-        let mut result = if slot.attributes.contains(SlotAttributes::PROTOTYPE) {
+        // One test for both, so that an own property in the storage takes no longer than without native properties.
+        let elsewhere = SlotAttributes::PROTOTYPE.union(SlotAttributes::NATIVE);
+        let mut result = if slot.attributes.intersects(elsewhere) {
+            if slot.attributes.contains(SlotAttributes::NATIVE) {
+                drop(object_borrowed);
+                let get = object.vtable().__get_native_property__;
+                let result = get(&object, slot.index, context)?;
+                context.vm.set_register(dst.into(), result);
+                return Ok(());
+            }
             let prototype = shape.prototype().expect("prototype should have value");
             let prototype = prototype.borrow();
             prototype.properties().storage[slot.index as usize].clone()

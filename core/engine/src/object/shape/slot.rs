@@ -4,7 +4,7 @@ pub(crate) type SlotIndex = u32;
 bitflags! {
     /// Attributes of a slot.
     #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    pub(crate) struct SlotAttributes: u8 {
+    pub(crate) struct SlotAttributes: u16 {
         const WRITABLE = 0b0000_0001;
         const ENUMERABLE = 0b0000_0010;
         const CONFIGURABLE = 0b0000_0100;
@@ -15,6 +15,10 @@ bitflags! {
         const PROTOTYPE    = 0b0010_0000;
         const FOUND        = 0b0100_0000;
         const NOT_CACHEABLE = 0b1000_0000;
+
+        /// The object's native data answers for the property, and the index is the property's number there. No shape has
+        /// such a slot, only an inline cache.
+        const NATIVE = 0b1_0000_0000;
     }
 }
 

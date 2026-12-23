@@ -3,13 +3,20 @@ use crate::JsValue;
 use crate::value::JsVariant;
 use crate::vm::opcode::{IndexOperand, RegisterOperand};
 use crate::{
-    Context, JsNativeError, JsResult,
+    Context, JsError, JsNativeError, JsResult,
     builtins::function::set_function_name,
     object::{internal_methods::InternalMethodPropertyContext, shape::slot::SlotAttributes},
     property::{PropertyDescriptor, PropertyKey},
     vm::opcode::Operation,
 };
 use boa_macros::js_str;
+
+/// The error of a refused write in strict code.
+fn non_writable(name: &PropertyKey) -> JsError {
+    JsNativeError::typ()
+        .with_message(format!("cannot set non-writable property: {name}"))
+        .into()
+}
 
 /// Sets a property by name, on `this` if there is one (`super.name = value`), and on the object
 /// itself otherwise.
@@ -51,6 +58,16 @@ fn set_by_name(
                 setter.call(receiver, std::slice::from_ref(&value), context)?;
                 return Ok(());
             }
+        } else if slot.attributes.contains(SlotAttributes::NATIVE) {
+            drop(object_borrowed);
+            let set = object.vtable().__set_native_property__;
+            let succeeded = set(&object, slot.index, value, context)?;
+            let code_block = context.vm.frame().code_block();
+            if !succeeded && code_block.strict() {
+                let name = code_block.ic[usize::from(index)].name.clone();
+                return Err(non_writable(&name.into()));
+            }
+            return Ok(());
         } else {
             drop(object_borrowed);
             let mut object_borrowed = object.borrow_mut();
@@ -65,9 +82,7 @@ fn set_by_name(
     let context = &mut InternalMethodPropertyContext::new(context);
     let succeeded = object.__set__(name.clone(), value.clone(), receiver.clone(), context)?;
     if !succeeded && context.vm.frame().code_block.strict() {
-        return Err(JsNativeError::typ()
-            .with_message(format!("cannot set non-writable property: {name}"))
-            .into());
+        return Err(non_writable(&name));
     }
 
     // Cache the property.

@@ -34,6 +34,7 @@ pub(crate) mod internal_methods;
 pub mod builtins;
 mod datatypes;
 mod jsobject;
+mod native_properties;
 mod operations;
 mod property_map;
 
@@ -43,6 +44,7 @@ pub(crate) use builtins::*;
 
 pub use datatypes::JsData;
 pub use jsobject::*;
+pub use native_properties::{NativeObjectTemplate, NativeProperties};
 
 /// Const `constructor`, usually set on prototypes as a key to point to their respective constructor object.
 pub const CONSTRUCTOR: JsString = js_string!("constructor");

@@ -1,0 +1,404 @@
+//! `NativeProperties`: a native data type answers for properties of its object.
+
+use boa_engine::{
+    Context, JsData, JsNativeError, JsObject, JsResult, JsString, JsValue, Source,
+    context::{ContextBuilder, HostHooks, intrinsics::Intrinsics},
+    js_string,
+    object::{NativeObjectTemplate, NativeProperties},
+    property::Attribute,
+};
+use boa_gc::{Finalize, Trace};
+use std::rc::Rc;
+
+/// A span: `end` follows from the other two. It can be frozen.
+#[derive(Debug, Trace, Finalize, JsData)]
+struct Span {
+    start: f64,
+    length: f64,
+    frozen: bool,
+}
+
+impl Span {
+    const NEW: Self = Self {
+        start: 1.0,
+        length: 2.0,
+        frozen: false,
+    };
+}
+
+impl NativeProperties for Span {
+    const TAKES_NEW_NAMES: bool = false;
+
+    fn names(&self) -> &[JsString] {
+        const NAMES: &[JsString] = &[js_string!("start"), js_string!("length"), js_string!("end")];
+        NAMES
+    }
+
+    fn get(object: &JsObject<Self>, index: usize, _: &mut Context) -> JsResult<JsValue> {
+        let object = object.borrow();
+        let span = object.data();
+        Ok([span.start, span.length, span.start + span.length][index].into())
+    }
+
+    fn set(
+        object: &JsObject<Self>,
+        index: usize,
+        value: JsValue,
+        context: &mut Context,
+    ) -> JsResult<bool> {
+        let value = value.to_number(context)?;
+        let mut object = object.borrow_mut();
+        let span = object.data_mut();
+        match index {
+            0 => span.start = value,
+            1 => span.length = value,
+            _ => span.length = value - span.start,
+        }
+        Ok(true)
+    }
+
+    fn attributes(&self, _: usize) -> Attribute {
+        if self.frozen {
+            Attribute::ENUMERABLE
+        } else {
+            Attribute::all()
+        }
+    }
+
+    fn define(
+        object: &JsObject<Self>,
+        index: usize,
+        value: Option<JsValue>,
+        attributes: Attribute,
+        context: &mut Context,
+    ) -> JsResult<bool> {
+        if let Some(value) = value {
+            Self::set(object, index, value, context)?;
+        }
+        object.borrow_mut().data_mut().frozen |= !attributes.contains(Attribute::WRITABLE);
+        Ok(true)
+    }
+
+    fn delete(_: &JsObject<Self>, _: usize, _: &mut Context) -> JsResult<bool> {
+        Ok(true)
+    }
+}
+
+/// Numbers under names that are given, with the defaults of the trait.
+#[derive(Debug, Trace, Finalize, JsData)]
+struct Named {
+    names: Vec<JsString>,
+    values: Vec<f64>,
+    listed: bool,
+}
+
+impl NativeProperties for Named {
+    fn names(&self) -> &[JsString] {
+        &self.names
+    }
+
+    fn get(object: &JsObject<Self>, index: usize, _: &mut Context) -> JsResult<JsValue> {
+        Ok(object.borrow().data().values[index].into())
+    }
+
+    fn set(
+        object: &JsObject<Self>,
+        index: usize,
+        value: JsValue,
+        context: &mut Context,
+    ) -> JsResult<bool> {
+        let value = value.to_number(context)?;
+        object.borrow_mut().data_mut().values[index] = value;
+        Ok(true)
+    }
+
+    fn are_listed(object: &JsObject<Self>, _: &mut Context) -> bool {
+        object.borrow().data().listed
+    }
+}
+
+/// Evaluates `source` with the spans `a` and `b` of one template, the `Named` object `named`, whose `start` has another
+/// number than theirs, `hidden`, which is like `named` and isn't listed, and the ordinary object `plain`. All have the
+/// prototype `proto`.
+fn eval(source: &str) -> JsResult<JsValue> {
+    let context = &mut Context::default();
+    let object = context.intrinsics().constructors().object().prototype();
+    let proto = JsObject::from_proto_and_data(object, ());
+    let spans = NativeObjectTemplate::new(Some(proto.clone()));
+    let numbers = NativeObjectTemplate::new(Some(proto.clone()));
+    let named = |listed| {
+        numbers.create(Named {
+            names: vec![js_string!("id"), js_string!("start")],
+            values: vec![9.0, 40.0],
+            listed,
+        })
+    };
+    for (name, object) in [
+        ("a", spans.create(Span::NEW)),
+        ("b", spans.create(Span::NEW)),
+        ("named", named(true)),
+        ("hidden", named(false)),
+        ("plain", JsObject::from_proto_and_data(proto.clone(), ())),
+        ("proto", proto),
+    ] {
+        context.register_global_property(JsString::from(name), object, Attribute::all())?;
+    }
+    context.eval(Source::from_bytes(source))
+}
+
+#[track_caller]
+fn check(cases: &[(&str, &str)]) {
+    for (source, expected) in cases {
+        let value = eval(&format!("JSON.stringify([(() => {{ {source} }})()])"));
+        let value = value.unwrap_or_else(|error| panic!("{source}: {error}"));
+        let text = value.as_string().expect("a text").to_std_string_escaped();
+        assert_eq!(text, format!("[{expected}]"), "{source}");
+    }
+}
+
+#[test]
+fn a_read_and_a_write_ask_the_data() {
+    check(&[
+        ("return [a.start, a.length, a.end]", "[1,2,3]"),
+        ("a.start = 5; return [a.start, a.length, a.end]", "[5,2,7]"),
+        ("a.end = 10; return [a.start, a.length, a.end]", "[1,9,10]"),
+        (
+            "a.start = '7'; return [a.start, typeof a.start]",
+            r#"[7,"number"]"#,
+        ),
+        (
+            "a.start += 1; a['start']++; a.start *= 2; return a.start",
+            "6",
+        ),
+        (
+            "const k = 'end'; a[k] = 4; return [a[k], a.length]",
+            "[4,3]",
+        ),
+        (
+            "const { start, ...rest } = a; return [start, rest]",
+            r#"[1,{"length":2,"end":3}]"#,
+        ),
+        (
+            "return [Reflect.get(a, 'end'), Reflect.set(a, 'end', 9), a.length]",
+            "[3,true,8]",
+        ),
+        // The conversion writes the same object.
+        (
+            "a.start = { valueOf() { a.length = 20; return 3 } }; return [a.start, a.end]",
+            "[3,23]",
+        ),
+        (
+            "try { a.start = { valueOf() { throw 'no' } } } catch (e) { return [e, a.start] }",
+            r#"["no",1]"#,
+        ),
+    ]);
+}
+
+#[test]
+fn an_inline_cache_remembers_the_number_and_not_the_value() {
+    check(&[
+        // One place in the code, read and written again and again.
+        (
+            "const r = []; for (let i = 0; i < 4; ++i) { a.start = i; r.push(a.end) } return r",
+            "[2,3,4,5]",
+        ),
+        // Objects of one template, of another one, and ordinary ones, all with one prototype.
+        (
+            "plain.start = 'p'; b.start = 8; const r = [];
+             for (let i = 0; i < 3; ++i) for (const o of [a, b, named, plain, proto]) r.push(o.start ?? '-'); return r.join()",
+            r#""1,8,40,p,-,1,8,40,p,-,1,8,40,p,-""#,
+        ),
+        (
+            "for (let i = 0; i < 3; ++i) for (const o of [a, named, plain]) o.start = i; return [a, named, plain]",
+            r#"[{"start":2,"length":2,"end":4},{"id":9,"start":2},{"start":2}]"#,
+        ),
+        // An object that inherits a native property has a shape that says nothing of it.
+        (
+            "const r = []; const c = [Object.create(a), Object.create(b), Object.create(plain)]; b.start = 8; plain.start = 'p';
+             for (let i = 0; i < 3; ++i) for (const o of c) r.push(o.start); return r.join()",
+            r#""1,8,p,1,8,p,1,8,p""#,
+        ),
+        // The shape changes at the place that has remembered it.
+        (
+            "const r = []; const read = () => r.push(a.end); read(); read(); Object.defineProperty(a, 'more', { value: 1 }); read(); read();
+             Object.setPrototypeOf(a, null); read(); read(); a.start = 2; read(); return r",
+            "[3,3,3,3,3,3,4]",
+        ),
+        // What an object inherits is cached as ever.
+        (
+            "proto.twice = function() { return 2 * this.end }; const r = []; for (const o of [a, a, b]) r.push(o.twice()); return r",
+            "[6,6,6]",
+        ),
+    ]);
+}
+
+#[test]
+fn a_native_property_is_an_own_data_property() {
+    check(&[
+        ("return Object.keys(a)", r#"["start","length","end"]"#),
+        ("return Object.entries(a)", r#"[["start",1],["length",2],["end",3]]"#),
+        ("const r = []; for (const k in a) r.push(k); return r", r#"["start","length","end"]"#),
+        ("return [{ ...a }, Object.assign({}, a)]", r#"[{"start":1,"length":2,"end":3},{"start":1,"length":2,"end":3}]"#),
+        ("return ['end' in a, a.hasOwnProperty('end'), 'no' in a, a.hasOwnProperty('no')]", "[true,true,false,false]"),
+        (
+            "return Object.getOwnPropertyDescriptor(a, 'end')",
+            r#"{"value":3,"writable":true,"enumerable":true,"configurable":true}"#,
+        ),
+        (
+            "hidden.more = 1; return [Object.keys(hidden), { ...hidden }, 'id' in hidden, hidden.hasOwnProperty('id'), hidden.id]",
+            r#"[["more"],{"more":1},true,true,9]"#,
+        ),
+        // Array indices, the native properties, then the others.
+        (
+            "a[1] = 'i'; a[0] = 'h'; a[Symbol('s')] = 0; Object.defineProperty(a, 'more', { value: 1, writable: true });
+             a.more = 2; return [Reflect.ownKeys(a).map(String), a[0], a.more]",
+            r#"[["0","1","start","length","end","more","Symbol(s)"],"h",2]"#,
+        ),
+    ]);
+}
+
+#[test]
+fn a_definition_goes_to_the_data() {
+    check(&[
+        ("Object.defineProperty(a, 'end', { value: '9' }); return a", r#"{"start":1,"length":8,"end":9}"#),
+        ("Reflect.defineProperty(named, 'start', { value: 5 }); return named.start", "5"),
+        ("return Reflect.defineProperty(a, 'end', { get() { return 1 } })", "false"),
+        // The defaults keep the attributes as they are.
+        ("return Reflect.defineProperty(named, 'start', { value: 5, writable: false }) || named.start", "40"),
+        ("return Reflect.defineProperty(named, 'start', { enumerable: false })", "false"),
+        ("return Reflect.defineProperty(named, 'start', { writable: true, configurable: true })", "true"),
+        ("try { Object.freeze(named) } catch (e) { return [e.name, Object.isFrozen(named)] }", r#"["TypeError",false]"#),
+        // A data type that can keep its promise.
+        ("Object.freeze(a); return [Object.isFrozen(a), Object.isFrozen(b)]", "[true,false]"),
+        ("Object.freeze(a); return Reflect.defineProperty(a, 'end', { value: 4 })", "false"),
+        ("Object.freeze(a); return Reflect.defineProperty(a, 'end', { value: 3 })", "true"),
+        (
+            "const w = () => { a.start = 7; return a.start }; const r = [w(), w()]; Object.freeze(a); a.start; return [...r, a.start = 9, a.start]",
+            "[7,7,9,7]",
+        ),
+        (
+            "'use strict'; const w = (v) => { try { a.start = v } catch (e) { return e.message } return a.start };
+             const r = [w(7), w(8)]; Object.freeze(a); return [...r, w(9), w(9)]",
+            r#"[7,8,"cannot set non-writable property: start","cannot set non-writable property: start"]"#,
+        ),
+    ]);
+}
+
+#[test]
+fn a_native_property_cannot_go() {
+    check(&[
+        ("return [delete a.start, a.start]", "[true,1]"),
+        ("Object.freeze(a); return delete a.start", "false"),
+        ("return [delete named.start, named.start]", "[false,40]"),
+        (
+            "'use strict'; try { delete named.start } catch (e) { return e.name }",
+            r#""TypeError""#,
+        ),
+        (
+            "named.more = 1; return [delete named.more, named.more === undefined]",
+            "[true,true]",
+        ),
+    ]);
+}
+
+#[test]
+fn a_write_through_an_heir_reaches_the_data() {
+    check(&[
+        (
+            "const c = Object.create(a); for (let i = 5; i < 8; ++i) c.start = i; return [c.end, a.end, Object.keys(c)]",
+            "[9,9,[]]",
+        ),
+        (
+            "const o = {}; return [Reflect.set(a, 'start', 6, o), a.start, o]",
+            "[true,6,{}]",
+        ),
+        (
+            "const o = { start: 0 }; return [Reflect.set(o, 'start', 6, a), a.start, o.start]",
+            "[true,6,0]",
+        ),
+    ]);
+}
+
+#[test]
+fn a_type_decides_whether_it_takes_new_names() {
+    check(&[
+        (
+            "a.more = 1; return [a.more === undefined, Object.keys(a).length]",
+            "[true,3]",
+        ),
+        (
+            "'use strict'; try { a.more = 1 } catch (e) { return e.name }",
+            r#""TypeError""#,
+        ),
+        (
+            "named.more = 1; return Object.keys(named)",
+            r#"["id","start","more"]"#,
+        ),
+        // An inherited name is as new as any other.
+        (
+            "let n = 0; Object.defineProperty(proto, 'more', { set() { ++n } }); a.more = 1; named.more = 1; return n",
+            "1",
+        ),
+        (
+            "a.toString = null; return [typeof a.toString, a.hasOwnProperty('toString')]",
+            r#"["function",false]"#,
+        ),
+        // An heir is an object of its own.
+        (
+            "const c = Object.create(a); c.more = 1; return [c.more, a.more === undefined]",
+            "[1,true]",
+        ),
+    ]);
+}
+
+#[test]
+fn a_look_for_a_name_does_not_ask_for_the_value() {
+    #[derive(Debug, Trace, Finalize, JsData)]
+    struct Unreadable;
+
+    impl NativeProperties for Unreadable {
+        fn names(&self) -> &[JsString] {
+            const NAMES: &[JsString] = &[js_string!("name")];
+            NAMES
+        }
+
+        fn get(_: &JsObject<Self>, _: usize, _: &mut Context) -> JsResult<JsValue> {
+            Err(JsNativeError::error().with_message("unreadable").into())
+        }
+
+        fn set(_: &JsObject<Self>, _: usize, _: JsValue, _: &mut Context) -> JsResult<bool> {
+            Ok(false)
+        }
+    }
+
+    let context = &mut Context::default();
+    let object = NativeObjectTemplate::new(None).create(Unreadable);
+    context
+        .register_global_property(js_string!("object"), object, Attribute::all())
+        .expect("a fresh global");
+    let mut eval = |source: &str| context.eval(Source::from_bytes(source));
+    assert_eq!(eval("'name' in object").ok(), Some(JsValue::new(true)));
+    assert!(eval("object.name").is_err());
+}
+
+#[test]
+fn a_global_object_can_have_native_properties() {
+    struct Hooks;
+
+    impl HostHooks for Hooks {
+        fn create_global_object(&self, intrinsics: &Intrinsics) -> JsObject {
+            let prototype = intrinsics.constructors().object().prototype();
+            NativeObjectTemplate::new(Some(prototype)).create(Named {
+                names: vec![js_string!("answer")],
+                values: vec![42.0],
+                listed: true,
+            })
+        }
+    }
+
+    let context = ContextBuilder::new().host_hooks(Rc::new(Hooks)).build();
+    let mut context = context.expect("a context");
+    let source = "let r = 0; for (let i = 0; i < 3; ++i) { r += answer; answer = i } r";
+    let value = context.eval(Source::from_bytes(source)).expect("a value");
+    assert_eq!(value.as_number(), Some(43.0));
+}

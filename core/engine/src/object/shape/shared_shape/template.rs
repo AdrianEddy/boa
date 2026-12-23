@@ -58,7 +58,7 @@ impl ObjectTemplate {
     pub(crate) fn property(&mut self, key: PropertyKey, attributes: Attribute) -> &mut Self {
         debug_assert!(!matches!(&key, PropertyKey::Index(_)));
 
-        let attributes = SlotAttributes::from_bits_truncate(attributes.bits());
+        let attributes = SlotAttributes::from_bits_truncate(attributes.bits().into());
         self.shape = self.shape.insert_property_transition(TransitionKey {
             property_key: key,
             attributes,

@@ -53,4 +53,17 @@ Once wrapped, the underlying Rust data can be accessed safely via downcasting:
 3. `object.downcast_mut::<T>()` -> Returns `Option<&mut T>` representing a mutable reference to the native object data.
 4. `object.borrow_mut()` -> Often used when working closely with garbage collected `NativeObject`s that need interior mutability inside contexts.
 
+### Letting the Data Answer for Properties
+
+The data of a native object is not visible to a script by itself. Accessors on a prototype can show it, and so can the `NativeProperties` trait, for a type that is a value of its own, such as a color or a point. The type gives the names of its *native properties*, and is asked for the value at each read and handed each write. To a script they are own data properties: they are listed, copied by a spread and described like others, but the object stores nothing for them.
+
+Such objects are made by a `NativeObjectTemplate`, one for each set of names and prototype:
+
+```rust
+let colors = NativeObjectTemplate::<Color>::new(Some(prototype));
+let red = colors.create(Color { r: 255, g: 0, b: 0 });
+```
+
+The template has a root [shape](./shapes.md) of its own. An inline cache that finds one of its shapes therefore knows that the object is one of the template's, and remembers the number of the property instead of a place in the storage.
+
 By using `NativeObject`, Boa provides an ergonomic, type-safe, and memory-safe interface for extending ECMAScript objects with powerful native Rust functionality.

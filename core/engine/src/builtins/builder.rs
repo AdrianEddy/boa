@@ -250,8 +250,10 @@ impl BuiltInConstructorWithPrototype<'_> {
         let key = key.into();
 
         debug_assert!(!self.constructor_property_table.map.contains_key(&key));
-        self.constructor_property_table
-            .insert(key, SlotAttributes::from_bits_truncate(attribute.bits()));
+        self.constructor_property_table.insert(
+            key,
+            SlotAttributes::from_bits_truncate(attribute.bits().into()),
+        );
         self.constructor_storage.push(value.into());
         self
     }
@@ -267,7 +269,7 @@ impl BuiltInConstructorWithPrototype<'_> {
     where
         K: Into<PropertyKey>,
     {
-        let mut attributes = SlotAttributes::from_bits_truncate(attribute.bits());
+        let mut attributes = SlotAttributes::from_bits_truncate(attribute.bits().into());
         debug_assert!(!attributes.contains(SlotAttributes::WRITABLE));
         attributes.set(SlotAttributes::GET, get.is_some());
         attributes.set(SlotAttributes::SET, set.is_some());
@@ -330,8 +332,10 @@ impl BuiltInConstructorWithPrototype<'_> {
         let key = key.into();
 
         debug_assert!(!self.prototype_property_table.map.contains_key(&key));
-        self.prototype_property_table
-            .insert(key, SlotAttributes::from_bits_truncate(attribute.bits()));
+        self.prototype_property_table.insert(
+            key,
+            SlotAttributes::from_bits_truncate(attribute.bits().into()),
+        );
         self.prototype_storage.push(value.into());
         self
     }
@@ -347,7 +351,7 @@ impl BuiltInConstructorWithPrototype<'_> {
     where
         K: Into<PropertyKey>,
     {
-        let mut attributes = SlotAttributes::from_bits_truncate(attribute.bits());
+        let mut attributes = SlotAttributes::from_bits_truncate(attribute.bits().into());
         debug_assert!(!attributes.contains(SlotAttributes::WRITABLE));
         attributes.set(SlotAttributes::GET, get.is_some());
         attributes.set(SlotAttributes::SET, set.is_some());

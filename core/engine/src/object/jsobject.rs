@@ -59,6 +59,8 @@ impl JsData for ErasedObjectData {}
 /// Garbage collected `Object`.
 #[derive(Trace, Finalize)]
 #[boa_gc(unsafe_no_drop)]
+// This has to be `#[repr(transparent)]` for `downcast_object_ref_unchecked`.
+#[repr(transparent)]
 pub struct JsObject<T: NativeObject = ErasedObjectData> {
     inner: Gc<VTableObject<T>>,
 }
@@ -308,6 +310,20 @@ impl JsObject {
         let inner = unsafe { Gc::cast_unchecked::<VTableObject<T>>(self.inner) };
 
         JsObject { inner }
+    }
+
+    /// Views the object as one with inner data of type `T`, without verifying the type.
+    ///
+    /// # Safety
+    ///
+    /// `self` must contain an instance of `T` inside its inner data.
+    pub(crate) unsafe fn downcast_object_ref_unchecked<T: NativeObject>(&self) -> &JsObject<T> {
+        // SAFETY: The caller guarantees that `T` is the type of the inner data. A `Gc` is the same pointer whatever it
+        // points to, and a `JsObject` is transparent over its `Gc`.
+        unsafe {
+            let inner = Gc::cast_ref_unchecked::<VTableObject<T>>(&self.inner);
+            &*std::ptr::from_ref(inner).cast::<JsObject<T>>()
+        }
     }
 
     /// Downcasts a reference to the object,

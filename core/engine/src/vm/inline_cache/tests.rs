@@ -1,14 +1,14 @@
-use boa_gc::Gc;
+use boa_gc::{Finalize, Gc, Trace};
 use boa_parser::Source;
 use indoc::indoc;
 
 use crate::{
-    Context, JsObject, JsResult, JsValue, TestAction,
+    Context, JsData, JsObject, JsResult, JsString, JsValue, TestAction,
     builtins::{OrdinaryObject, function::OrdinaryFunction},
     js_string,
     object::{
-        ObjectInitializer, internal_methods::InternalMethodPropertyContext,
-        shape::slot::SlotAttributes,
+        NativeObjectTemplate, NativeProperties, ObjectInitializer,
+        internal_methods::InternalMethodPropertyContext, shape::slot::SlotAttributes,
     },
     property::{Attribute, PropertyDescriptor, PropertyKey},
     run_test_actions,
@@ -812,4 +812,49 @@ fn object_with_a_unique_shape_gets_or_changes_a_property() {
         TestAction::assert_eq("call(Math.max)", js_string!("own")),
         TestAction::assert_eq("call(Math.min)", 1),
     ]);
+}
+
+#[test]
+fn native_property_inline_cache() -> JsResult<()> {
+    #[derive(Debug, Trace, Finalize, JsData)]
+    struct Pair;
+
+    impl NativeProperties for Pair {
+        fn names(&self) -> &[JsString] {
+            const NAMES: &[JsString] = &[js_string!("other"), js_string!("test")];
+            NAMES
+        }
+
+        fn get(_: &JsObject<Self>, index: usize, _: &mut Context) -> JsResult<JsValue> {
+            Ok(index.into())
+        }
+
+        fn set(_: &JsObject<Self>, _: usize, _: JsValue, _: &mut Context) -> JsResult<bool> {
+            Ok(false)
+        }
+    }
+
+    let context = &mut Context::default();
+    let function = context.eval(Source::from_bytes("(function (o) { return o.test; })"))?;
+    let (function, code) = get_codeblock(&function).unwrap();
+    let pairs = NativeObjectTemplate::new(None);
+
+    // An object that inherits the property isn't remembered, its shape says nothing of the property.
+    let heir = JsObject::from_proto_and_data(pairs.create(Pair), OrdinaryObject);
+    let value = function.call(&JsValue::undefined(), &[heir.into()], context)?;
+    assert_eq!(value, JsValue::new(1));
+    assert_eq!(code.ic[0].entries.borrow().len(), 0);
+
+    // One entry serves all objects of a template.
+    for _ in 0..3 {
+        let pair = pairs.create(Pair);
+        let value = function.call(&JsValue::undefined(), &[pair.into()], context)?;
+        assert_eq!(value, JsValue::new(1));
+    }
+    let entries = code.ic[0].entries.borrow();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].slot.index, 1);
+    assert!(entries[0].slot.attributes.contains(SlotAttributes::NATIVE));
+
+    Ok(())
 }

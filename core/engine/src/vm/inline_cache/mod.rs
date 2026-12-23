@@ -98,7 +98,9 @@ impl InlineCache {
         let attributes = slot
             .attributes
             .difference(SlotAttributes::INLINE_CACHE_BITS);
-        if found != Some(Slot { attributes, ..slot }) {
+        // A native property is in no shape, and nothing that a script does to the object takes it away.
+        let is_native = slot.attributes.contains(SlotAttributes::NATIVE);
+        if !is_native && found != Some(Slot { attributes, ..slot }) {
             return;
         }
 

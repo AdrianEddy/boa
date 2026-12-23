@@ -12,7 +12,7 @@ use super::{
     shape::slot::{Slot, SlotAttributes},
 };
 use crate::{
-    Context, JsNativeError, JsResult,
+    Context, JsError, JsNativeError, JsResult,
     context::intrinsics::{StandardConstructor, StandardConstructors},
     object::JsObject,
     property::{DescriptorKind, PropertyDescriptor, PropertyKey},
@@ -391,6 +391,8 @@ pub(crate) const ORDINARY_INTERNAL_METHODS: InternalObjectMethods = InternalObje
     __construct__: non_existent_construct,
     ordinary_named_get: true,
     ordinary_named_set: true,
+    __get_native_property__: |_, _, _| Err(no_native_properties()),
+    __set_native_property__: |_, _, _, _| Err(no_native_properties()),
 };
 
 /// The internal representation of the internal methods of a `JsObject`.
@@ -467,6 +469,12 @@ pub struct InternalObjectMethods {
     ///
     /// See [`InternalObjectMethods::ordinary_named_get`].
     pub(crate) ordinary_named_set: bool,
+
+    /// Reads the native property with this number, where an inline cache remembers it.
+    pub(crate) __get_native_property__: fn(&JsObject, u32, &mut Context) -> JsResult<JsValue>,
+
+    /// Writes the native property with this number, where an inline cache remembers it.
+    pub(crate) __set_native_property__: fn(&JsObject, u32, JsValue, &mut Context) -> JsResult<bool>,
 }
 
 /// The return value of an internal method (`[[Call]]` or `[[Construct]]`).
@@ -1209,6 +1217,13 @@ where
     };
     // b. Set proto to realm's intrinsic object named intrinsicDefaultProto.
     Ok(default(realm.intrinsics().constructors()).prototype())
+}
+
+/// The error of an object that is asked for a native property and has none, which only a fault of the engine can do.
+fn no_native_properties() -> JsError {
+    JsNativeError::typ()
+        .with_message("the object has no native properties")
+        .into()
 }
 
 fn non_existent_call(
