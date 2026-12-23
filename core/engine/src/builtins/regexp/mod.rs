@@ -778,39 +778,63 @@ impl RegExp {
                 // 5. Let src be R.[[OriginalSource]].
                 // 6. Let flags be R.[[OriginalFlags]].
                 // 7. Return EscapeRegExpPattern(src, flags).
-                Ok(Self::escape_pattern(
-                    &re.original_source,
-                    &re.original_flags,
-                ))
+                let source = Self::escape_pattern(&re.original_source, &re.original_flags);
+                Ok(source.into())
             }
         }
     }
 
-    /// `22.2.3.2.5 EscapeRegExpPattern ( P, F )`
+    /// `22.2.6.13.1 EscapeRegExpPattern ( pattern, flags )`
+    ///
+    /// Escapes a `/` outside of a character class and every line terminator, which a regular
+    /// expression literal can't have as they are. A backslash that escapes one of them already
+    /// isn't doubled. The flags change nothing about that.
     ///
     /// More information:
     ///  - [ECMAScript reference][spec]
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-escaperegexppattern
-    fn escape_pattern(src: &JsString, _flags: &JsString) -> JsValue {
+    pub(crate) fn escape_pattern(src: &JsString, _flags: &JsString) -> JsString {
         if src.is_empty() {
-            js_string!("(?:)").into()
+            js_string!("(?:)")
         } else {
             let mut s = Vec::with_capacity(src.len());
             let mut buf = [0; 2];
+            // Whether the previous code point is a backslash that escapes this one.
+            let mut escaped = false;
+            let mut in_class = false;
             for c in src.code_points() {
+                let needs_escape = match c {
+                    CodePoint::Unicode('/') => !in_class,
+                    CodePoint::Unicode(c) => Self::is_line_terminator(c),
+                    CodePoint::UnpairedSurrogate(_) => false,
+                };
+                if needs_escape && !escaped {
+                    s.push(u16::from(b'\\'));
+                }
+
                 match c {
-                    CodePoint::Unicode('/') => s.extend_from_slice(utf16!(r"\/")),
-                    CodePoint::Unicode('\n') => s.extend_from_slice(utf16!(r"\n")),
-                    CodePoint::Unicode('\r') => s.extend_from_slice(utf16!(r"\r")),
-                    CodePoint::Unicode('\u{2028}') => s.extend_from_slice(utf16!(r"\u2028")),
-                    CodePoint::Unicode('\u{2029}') => s.extend_from_slice(utf16!(r"\u2029")),
+                    CodePoint::Unicode('\n') => s.push(u16::from(b'n')),
+                    CodePoint::Unicode('\r') => s.push(u16::from(b'r')),
+                    CodePoint::Unicode('\u{2028}') => s.extend_from_slice(utf16!("u2028")),
+                    CodePoint::Unicode('\u{2029}') => s.extend_from_slice(utf16!("u2029")),
                     CodePoint::Unicode(c) => s.extend_from_slice(c.encode_utf16(&mut buf)),
                     CodePoint::UnpairedSurrogate(surr) => s.push(surr),
                 }
+
+                if escaped {
+                    escaped = false;
+                } else {
+                    match c {
+                        CodePoint::Unicode('\\') => escaped = true,
+                        CodePoint::Unicode('[') => in_class = true,
+                        CodePoint::Unicode(']') => in_class = false,
+                        _ => {}
+                    }
+                }
             }
 
-            JsValue::new(js_string!(&s[..]))
+            js_string!(&s[..])
         }
     }
 

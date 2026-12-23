@@ -383,6 +383,15 @@ fn display_negative_zero_object() {
 }
 
 #[test]
+fn display_regexp() {
+    run_test_actions([
+        TestAction::assert_with_op(r"/a\/b/g", |v, _| v.display().to_string() == r"/a\/b/g"),
+        TestAction::assert_with_op("/[/]/", |v, _| v.display().to_string() == "/[/]/"),
+        TestAction::assert_with_op("RegExp('')", |v, _| v.display().to_string() == "/(?:)/"),
+    ]);
+}
+
+#[test]
 fn debug_object() {
     // We don't care about the contents of the debug display (it is *debug* after all). In the
     // commit that this test was added, this would cause a stack overflow, so executing

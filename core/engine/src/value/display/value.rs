@@ -12,6 +12,7 @@ use crate::{
         },
         map::ordered_map::OrderedMap,
         promise::PromiseState,
+        regexp::RegExp,
         set::ordered_set::OrderedSet,
         typed_array::TypedArray,
         weak_map::NativeWeakMap,
@@ -115,11 +116,15 @@ pub(crate) fn log_value_to(
                     Some(iso) => f.write_str(&iso),
                     None => f.write_str("Invalid Date"),
                 }
-            } else if let Some(regexp) = v.downcast_ref::<crate::builtins::regexp::RegExp>() {
-                let source =
-                    escape_regexp_source(&regexp.original_source().to_std_string_escaped());
-                let flags = regexp.original_flags().to_std_string_escaped();
-                write!(f, "/{source}/{flags}")
+            } else if let Some(regexp) = v.downcast_ref::<RegExp>() {
+                let flags = regexp.original_flags();
+                let source = RegExp::escape_pattern(regexp.original_source(), flags);
+                write!(
+                    f,
+                    "/{}/{}",
+                    source.display_escaped(),
+                    flags.display_escaped()
+                )
             } else if v.is_callable() {
                 let name = v
                     .get_property(&PropertyKey::from(js_string!("name")))
@@ -156,28 +161,6 @@ pub(crate) fn log_value_to(
     }
 }
 
-/// Escapes characters in a regex source string so the result is valid inside `/.../` syntax.
-///
-/// Per `RegExp.prototype.toString` (ES2022 §21.2.5.14):
-/// - `/` → `\/`  (avoids prematurely closing the literal)
-/// - Line terminators (`\n`, `\r`, U+2028, U+2029) are escaped so the literal
-///   does not span lines: `\n` and `\r` become `\\n`/`\\r`, U+2028/U+2029
-///   become `\u2028`/`\u2029`.
-fn escape_regexp_source(source: &str) -> String {
-    let mut out = String::with_capacity(source.len());
-    for ch in source.chars() {
-        match ch {
-            '/' => out.push_str("\\/"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\u{2028}' => out.push_str("\\u2028"),
-            '\u{2029}' => out.push_str("\\u2029"),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
 /// Formats a [`JsValue`] inline and compactly, collapsing deeply-nested objects.
 /// This method is used for printing arguments of a function to the console.
 pub(super) fn log_value_compact(
@@ -212,8 +195,7 @@ pub(super) fn log_value_compact(
             } else if v.downcast_ref::<NativeWeakSet>().is_some() {
                 f.write_str("WeakSet { <items unknown> }")
             } else if v.downcast_ref::<crate::builtins::date::Date>().is_some()
-                || v.downcast_ref::<crate::builtins::regexp::RegExp>()
-                    .is_some()
+                || v.downcast_ref::<RegExp>().is_some()
             {
                 log_value_to(f, x, print_internals, false)
             } else if v.is::<Error>() {

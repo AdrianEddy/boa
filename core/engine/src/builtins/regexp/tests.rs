@@ -175,6 +175,61 @@ fn to_string() {
         TestAction::assert_eq(r"/,\;/.toString()", js_string!(r"/,\;/")),
     ]);
 }
+
+#[test]
+fn source() {
+    run_test_actions([
+        TestAction::run(indoc! {r"
+                // Whether the source of `re` makes a `RegExp` that matches `text` as `re` does.
+                function roundTrips(re, text) {
+                    var constructed = new RegExp(re.source, re.flags);
+                    var literal = eval('/' + re.source + '/' + re.flags);
+                    return [re, constructed, literal].every(r => r.exec(text)?.[0] === text);
+                }
+            "}),
+        TestAction::assert_eq(r"/a\/b/.source", js_str!(r"a\/b")),
+        TestAction::assert_eq("/[/]/.source", js_str!("[/]")),
+        TestAction::assert_eq(r"/[\/]/.source", js_str!(r"[\/]")),
+        TestAction::assert_eq("new RegExp('/').source", js_str!(r"\/")),
+        TestAction::assert_eq(r"new RegExp('\\\\/').source", js_str!(r"\\\/")),
+        TestAction::assert_eq(r"new RegExp('\\[/]').source", js_str!(r"\[\/]")),
+        TestAction::assert_eq(r"new RegExp('[\\]/]').source", js_str!(r"[\]/]")),
+        TestAction::assert_eq("new RegExp('[[/]/').source", js_str!(r"[[/]\/")),
+        TestAction::assert_eq(r"new RegExp('\n').source", js_str!(r"\n")),
+        TestAction::assert_eq(r"new RegExp('\\\n').source", js_str!(r"\n")),
+        TestAction::assert_eq(r"new RegExp('[\n]').source", js_str!(r"[\n]")),
+        TestAction::assert_eq(r"new RegExp('\r').source", js_str!(r"\r")),
+        TestAction::assert_eq(r"new RegExp('\u2028').source", js_str!(r"\u2028")),
+        TestAction::assert_eq(r"new RegExp('\\\u2028').source", js_str!(r"\u2028")),
+        TestAction::assert_eq(r"new RegExp('\u2029').source", js_str!(r"\u2029")),
+        TestAction::assert_eq("new RegExp('').source", js_str!("(?:)")),
+        // A class can stand in a class with the `v` flag, where a slash is always escaped.
+        TestAction::assert_eq(r"/[[a]\/]/v.source", js_str!(r"[[a]\/]")),
+        TestAction::assert_eq(r"new RegExp('[[a]\n]', 'v').source", js_str!(r"[[a]\n]")),
+        TestAction::assert(r"new RegExp('\ud83d/').source === '\ud83d\\/'"),
+        // The source is a pattern that behaves as the original one.
+        TestAction::assert(r"roundTrips(/a\/b/, 'a/b')"),
+        TestAction::assert("roundTrips(/[/]/, '/')"),
+        TestAction::assert(r"roundTrips(/[\/]/, '/')"),
+        TestAction::assert("roundTrips(new RegExp('/'), '/')"),
+        TestAction::assert(r"roundTrips(new RegExp('\\\\/'), '\\/')"),
+        TestAction::assert(r"roundTrips(new RegExp('\\[/]'), '[/]')"),
+        TestAction::assert(r"roundTrips(new RegExp('[\\]/]'), '/')"),
+        TestAction::assert(r"roundTrips(new RegExp('[\\]/]'), ']')"),
+        TestAction::assert("roundTrips(new RegExp('[[/]/'), '[/')"),
+        TestAction::assert(r"roundTrips(new RegExp('\n'), '\n')"),
+        TestAction::assert(r"roundTrips(new RegExp('\\\n'), '\n')"),
+        TestAction::assert(r"roundTrips(new RegExp('[\n]'), '\n')"),
+        TestAction::assert(r"roundTrips(new RegExp('\r'), '\r')"),
+        TestAction::assert(r"roundTrips(new RegExp('\u2028'), '\u2028')"),
+        TestAction::assert(r"roundTrips(new RegExp('\\\u2028'), '\u2028')"),
+        TestAction::assert(r"roundTrips(new RegExp('\u2029'), '\u2029')"),
+        TestAction::assert("roundTrips(new RegExp(''), '')"),
+        TestAction::assert(r"roundTrips(/[[a]\/]/v, '/')"),
+        TestAction::assert(r"roundTrips(new RegExp('[[a]\n]', 'v'), '\n')"),
+    ]);
+}
+
 #[test]
 fn search() {
     const ERROR: &str = "RegExp.prototype[Symbol.search] method called on incompatible value";
