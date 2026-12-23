@@ -518,6 +518,16 @@ impl Context {
     }
 
     /// Runs all the jobs with the provided job executor.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of a job that fails. The default executor stops there and keeps the jobs that
+    /// haven't started yet, so a host that reports the error can call this again until it returns
+    /// `Ok`. It should do so
+    ///
+    /// - with a bound: a job that adds another one before it fails can go on like that forever, and
+    /// - from a shallow native stack: if the error came from a stack that is nearly full, each further
+    ///   call from the same depth ends one more job.
     #[inline]
     pub fn run_jobs(&mut self) -> JsResult<()> {
         self.job_executor().run_jobs(self)

@@ -802,6 +802,12 @@ pub trait JobExecutor: Any {
     fn enqueue_job(self: Rc<Self>, job: Job, context: &mut Context);
 
     /// Runs all jobs in the executor.
+    ///
+    /// # Errors
+    ///
+    /// An implementation can stop at the first job that fails, and return its error. It should then
+    /// keep the other jobs, which may belong to other parts of the program, for the next call.
+    /// [`Context::run_jobs`] says what a host has to mind when it calls this again.
     fn run_jobs(self: Rc<Self>, context: &mut Context) -> JsResult<()>;
 
     /// Asynchronously runs all jobs in the executor.
@@ -860,7 +866,14 @@ impl ClockJob {
     }
 }
 
-/// A simple FIFO executor that bails on the first error.
+/// A simple FIFO executor that stops at the first error.
+///
+/// The job that failed is over, also when it is an interval. The jobs that haven't started yet stay in
+/// their queues, so a host can report the error and run the jobs again. An async job that has started
+/// and waits is dropped.
+///
+/// The cleanup jobs of a `FinalizationRegistry` that wait are dropped whenever `run_jobs` returns, with or
+/// without an error.
 ///
 /// This is the default job executor for the [`Context`], but it is mostly pretty limited
 /// for a custom event loop.
@@ -874,6 +887,13 @@ pub struct SimpleJobExecutor {
     clock_jobs: RefCell<BTreeMap<JsInstant, Vec<ClockJob>>>,
     generic_jobs: RefCell<VecDeque<GenericJob>>,
     stop: Arc<AtomicBool>,
+}
+
+/// Puts `jobs`, which were taken from `queue`, back before the ones that were added since.
+fn put_back<T>(queue: &RefCell<VecDeque<T>>, mut jobs: VecDeque<T>) {
+    let mut queue = queue.borrow_mut();
+    jobs.append(&mut queue);
+    *queue = jobs;
 }
 
 impl SimpleJobExecutor {
@@ -959,10 +979,6 @@ impl JobExecutor for SimpleJobExecutor {
                 return Ok(());
             }
 
-            for job in mem::take(&mut *self.async_jobs.borrow_mut()) {
-                group.insert(job.call(context));
-            }
-
             for job in mem::take(&mut *self.finalization_registry_jobs.borrow_mut()) {
                 fr_group.insert(job.call(context));
             }
@@ -970,7 +986,7 @@ impl JobExecutor for SimpleJobExecutor {
             // Dispatch all past-due timeout jobs before the termination check.
             {
                 let now = context.borrow().clock().now();
-                let jobs_to_run = {
+                let mut jobs_to_run = {
                     let mut timeout_jobs = self.clock_jobs.borrow_mut();
                     let mut jobs_to_keep = timeout_jobs.split_off(&now);
                     jobs_to_keep.retain(|_, jobs| {
@@ -980,30 +996,37 @@ impl JobExecutor for SimpleJobExecutor {
                     mem::replace(&mut *timeout_jobs, jobs_to_keep)
                 };
 
-                for jobs in jobs_to_run.into_values() {
-                    for job in jobs {
-                        if !job.cancelled() {
-                            match job {
-                                ClockJob::Timeout(job) => {
-                                    if let Err(err) = job.call(&mut context.borrow_mut()) {
-                                        self.clear();
-                                        return Err(err);
-                                    }
-                                }
-                                ClockJob::Interval(job) => {
-                                    let context = &mut context.borrow_mut();
-                                    let now = context.clock().now();
-                                    if let Err(err) = job.call(context) {
-                                        self.clear();
-                                        return Err(err);
-                                    }
+                while let Some((due, jobs)) = jobs_to_run.pop_first() {
+                    let mut jobs = jobs.into_iter();
+                    while let Some(job) = jobs.next() {
+                        if job.cancelled() {
+                            continue;
+                        }
+                        let result = match job {
+                            ClockJob::Timeout(job) => job.call(&mut context.borrow_mut()),
+                            ClockJob::Interval(job) => {
+                                let context = &mut context.borrow_mut();
+                                let now = context.clock().now();
+                                let result = job.call(context);
+                                if result.is_ok() {
                                     self.clock_jobs
                                         .borrow_mut()
                                         .entry(now + job.interval())
                                         .or_default()
                                         .push(ClockJob::Interval(job));
                                 }
+                                result
                             }
+                        };
+                        if let Err(err) = result {
+                            let mut clock_jobs = self.clock_jobs.borrow_mut();
+                            jobs_to_run.insert(due, jobs.collect());
+                            for (due, mut jobs) in jobs_to_run {
+                                let added = clock_jobs.entry(due).or_default();
+                                jobs.append(added);
+                                *added = jobs;
+                            }
+                            return Err(err);
                         }
                     }
                 }
@@ -1011,32 +1034,46 @@ impl JobExecutor for SimpleJobExecutor {
 
             if self.is_empty() && group.is_empty() {
                 match future::poll_once(fr_group.next()).await.flatten() {
-                    Some(Err(err)) => {
-                        self.clear();
-                        return Err(err);
-                    }
+                    Some(Err(err)) => return Err(err),
                     _ if !self.is_empty() => {}
                     _ => break,
                 }
             }
 
+            // An async job leaves its queue right before its first poll, so that an error of another job
+            // can't drop it unstarted.
+            let queued = self.async_jobs.borrow().len();
+            for _ in 0..queued {
+                let Some(job) = self.async_jobs.borrow_mut().pop_front() else {
+                    break;
+                };
+                let mut job = job.call(context);
+                match future::poll_once(&mut job).await {
+                    Some(result) => {
+                        result?;
+                    }
+                    None => {
+                        group.insert(job);
+                    }
+                }
+            }
+
             if let Some(Err(err)) = future::poll_once(group.next()).await.flatten() {
-                self.clear();
                 return Err(err);
             }
 
-            let jobs = mem::take(&mut *self.promise_jobs.borrow_mut());
-            for job in jobs {
+            let mut jobs = mem::take(&mut *self.promise_jobs.borrow_mut());
+            while let Some(job) = jobs.pop_front() {
                 if let Err(err) = job.call(&mut context.borrow_mut()) {
-                    self.clear();
+                    put_back(&self.promise_jobs, jobs);
                     return Err(err);
                 }
             }
 
-            let jobs = mem::take(&mut *self.generic_jobs.borrow_mut());
-            for job in jobs {
+            let mut jobs = mem::take(&mut *self.generic_jobs.borrow_mut());
+            while let Some(job) = jobs.pop_front() {
                 if let Err(err) = job.call(&mut context.borrow_mut()) {
-                    self.clear();
+                    put_back(&self.generic_jobs, jobs);
                     return Err(err);
                 }
             }
