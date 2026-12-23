@@ -7,7 +7,7 @@ use boa_ast::{
         LexicalDeclaration, ModuleSpecifier, ReExportKind, VarDeclaration, Variable,
     },
     expression::{
-        Identifier,
+        Expression, Identifier,
         literal::{Literal, LiteralKind},
     },
 };
@@ -593,6 +593,86 @@ fn module_specifiers_are_separated_by_commas() {
         "let a; export { a } 'module'",
     ] {
         assert!(parse(text).is_err(), "{text}");
+    }
+}
+
+/// Behind `export default`, `async` begins a declaration only if `function` follows it on the same
+/// line. It begins an arrow function or is a name otherwise.
+#[test]
+fn module_exports_async_by_default() {
+    let parse = |text: &str| {
+        Parser::new(Source::from_bytes(text)).parse_module(
+            &boa_ast::scope::Scope::new_global(),
+            &mut Interner::default(),
+        )
+    };
+    let export = |text: &str| {
+        let module = parse(text).unwrap_or_else(|error| panic!("{text:?}: {error}"));
+        module
+            .items()
+            .items()
+            .iter()
+            .find_map(|item| match item {
+                ModuleItem::ExportDeclaration(export) => Some((**export).clone()),
+                _ => None,
+            })
+            .expect("an export")
+    };
+    for text in [
+        "export default async () => {}",
+        "export default async (a, b) => a + b;",
+        "export default async a => a\n",
+        "export default\nasync () => {}",
+    ] {
+        assert!(
+            matches!(
+                export(text),
+                ExportDeclaration::DefaultAssignmentExpression(Expression::AsyncArrowFunction(_))
+            ),
+            "{text:?}"
+        );
+    }
+    for text in [
+        "const async = 1; export default async",
+        "const async = 1; export default async;",
+        "const async = 1; export default async\n",
+        "const async = 1; export default async\nfunction later() {}",
+        "const async = 1; export default async\na => a",
+    ] {
+        assert!(
+            matches!(
+                export(text),
+                ExportDeclaration::DefaultAssignmentExpression(Expression::Identifier(_))
+            ),
+            "{text:?}"
+        );
+    }
+    assert!(matches!(
+        export("const async = { x: 1 }; export default async.x"),
+        ExportDeclaration::DefaultAssignmentExpression(Expression::PropertyAccess(_))
+    ));
+    for text in [
+        "export default async function () {}",
+        "export default\nasync function named() {}",
+    ] {
+        assert!(
+            matches!(
+                export(text),
+                ExportDeclaration::DefaultAsyncFunctionDeclaration(_)
+            ),
+            "{text:?}"
+        );
+    }
+    assert!(matches!(
+        export("export default async function* () {}"),
+        ExportDeclaration::DefaultAsyncGeneratorDeclaration(_)
+    ));
+    for text in [
+        "export default async\n() => {}",
+        "export default async\n(a, b) => {}",
+        "export default async function",
+    ] {
+        assert!(parse(text).is_err(), "{text:?}");
     }
 }
 

@@ -170,9 +170,25 @@ where
             TokenKind::Keyword((Keyword::Default, false)) => {
                 cursor.advance(interner);
 
-                let tok = cursor.peek(0, interner).or_abrupt()?;
+                // `async` begins a declaration only if `function` follows it on the same line. Without
+                // that, it begins an arrow function or is a name.
+                let is_async = cursor.peek(0, interner).or_abrupt()?.kind()
+                    == &TokenKind::Keyword((Keyword::Async, false));
+                let is_async_function = is_async && {
+                    let skip_n = if cursor.peek_is_line_terminator(0, interner).or_abrupt()? {
+                        2
+                    } else {
+                        1
+                    };
+                    !cursor
+                        .peek_is_line_terminator(skip_n, interner)?
+                        .unwrap_or(true)
+                        && cursor.peek(1, interner)?.is_some_and(|tok| {
+                            matches!(tok.kind(), TokenKind::Keyword((Keyword::Function, _)))
+                        })
+                };
 
-                match tok.kind() {
+                match cursor.peek(0, interner).or_abrupt()?.kind() {
                     TokenKind::Keyword((Keyword::Function, false)) => {
                         let next_token = cursor.peek(1, interner).or_abrupt()?;
                         if next_token.kind() == &TokenKind::Punctuator(Punctuator::Mul) {
@@ -187,7 +203,7 @@ where
                             )
                         }
                     }
-                    TokenKind::Keyword((Keyword::Async, false)) => {
+                    TokenKind::Keyword((Keyword::Async, false)) if is_async_function => {
                         let next_token = cursor.peek(2, interner).or_abrupt()?;
                         if next_token.kind() == &TokenKind::Punctuator(Punctuator::Mul) {
                             AstExportDeclaration::DefaultAsyncGeneratorDeclaration(

@@ -124,18 +124,21 @@ where
                     1
                 };
 
-                let peek_1 = cursor.peek(1, interner).or_abrupt()?.kind().clone();
+                // The text can end behind the name `async`.
+                let peek_1 = cursor.peek(1, interner)?.map(|tok| tok.kind().clone());
                 if !cursor
-                    .peek_is_line_terminator(skip_n, interner)
-                    .or_abrupt()?
-                    && (matches!(peek_1, TokenKind::Punctuator(Punctuator::OpenParen))
+                    .peek_is_line_terminator(skip_n, interner)?
+                    .unwrap_or(true)
+                    && (matches!(peek_1, Some(TokenKind::Punctuator(Punctuator::OpenParen)))
                         || (matches!(
                             peek_1,
-                            TokenKind::IdentifierName(_)
-                                | TokenKind::Keyword((
-                                    Keyword::Yield | Keyword::Await | Keyword::Of,
-                                    _
-                                ))
+                            Some(
+                                TokenKind::IdentifierName(_)
+                                    | TokenKind::Keyword((
+                                        Keyword::Yield | Keyword::Await | Keyword::Of,
+                                        _
+                                    ))
+                            )
                         ) && matches!(
                             cursor.peek(2, interner).or_abrupt()?.kind(),
                             TokenKind::Punctuator(Punctuator::Arrow)
