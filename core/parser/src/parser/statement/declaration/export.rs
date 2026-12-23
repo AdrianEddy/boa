@@ -109,12 +109,15 @@ where
             TokenKind::Punctuator(Punctuator::OpenBlock) => {
                 let names = NamedExports.parse(cursor, interner)?;
 
-                let next = cursor.peek(0, interner).or_abrupt()?;
+                // The module can end here: the semicolon is inserted then.
+                let next = cursor.peek(0, interner)?;
 
-                if matches!(
-                    next.kind(),
-                    TokenKind::IdentifierName((Sym::FROM, ContainsEscapeSequence(false)))
-                ) {
+                if next.is_some_and(|next| {
+                    matches!(
+                        next.kind(),
+                        TokenKind::IdentifierName((Sym::FROM, ContainsEscapeSequence(false)))
+                    )
+                }) {
                     let specifier =
                         FromClause::new("export declaration").parse(cursor, interner)?;
                     let attributes =

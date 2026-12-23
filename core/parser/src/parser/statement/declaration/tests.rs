@@ -513,6 +513,45 @@ fn module_export_reserved() {
     );
 }
 
+/// The last item of a module needs no semicolon, whether a line terminator, a comment or nothing
+/// follows it.
+#[test]
+fn module_ends_without_semicolon() {
+    let parse = |text: &str| {
+        Parser::new(Source::from_bytes(text))
+            .parse_module(
+                &boa_ast::scope::Scope::new_global(),
+                &mut Interner::default(),
+            )
+            .unwrap_or_else(|error| panic!("{text:?}: {error}"))
+    };
+    for item in [
+        "export { a }",
+        "export { a as b, }",
+        "export {}",
+        "export { a } from 'module'",
+        "export * from 'module'",
+        "export * as b from 'module'",
+        "export { a } from 'module' with { type: 'json' }",
+        "export default a",
+        "export const b = a",
+        "export let b",
+        "export var b = a",
+        "import 'module'",
+        "import b from 'module'",
+        "import { b } from 'module'",
+        "import * as b from 'module'",
+        "import b, { c } from 'module'",
+        "a()",
+    ] {
+        let text = format!("function a() {{}}\n{item}");
+        let expected = parse(&format!("{text};"));
+        for end in ["", "\n", " // the end", "\n/* the end */"] {
+            assert_eq!(parse(&format!("{text}{end}")), expected, "{item:?} {end:?}");
+        }
+    }
+}
+
 /// Checks import declaration with a single attribute.
 #[test]
 fn import_with_single_attribute() {
