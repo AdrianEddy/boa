@@ -1047,6 +1047,10 @@ impl SourceTextModule {
                     )
                 }
                 ModuleStatus::Linked { .. } => (module_self.clone(), None),
+                // An error that ECMAScript code can't catch didn't reject the promise of the module.
+                ModuleStatus::Evaluated {
+                    error: Some(err), ..
+                } if !err.is_catchable() => return Err(err.clone()),
                 // 3. If module.[[Status]] is either evaluating-async or evaluated, set module to module.[[CycleRoot]].
                 ModuleStatus::EvaluatingAsync {
                     cycle_root,
@@ -1364,7 +1368,7 @@ impl SourceTextModule {
 
             //     d. If module.[[PendingAsyncDependencies]] = 0, perform ExecuteAsyncModule(module).
             if pending_async_dependencies == 0 {
-                self.execute_async(module_self, context);
+                self.execute_async(module_self, context)?;
             }
         } else {
             // 13. Else,
@@ -1451,8 +1455,13 @@ impl SourceTextModule {
 
     /// Abstract operation [`ExecuteAsyncModule ( module )`][spec].
     ///
+    /// # Errors
+    ///
+    /// The module's code rejects a promise for each exception, so only an error that ECMAScript
+    /// code can't catch, such as a runtime limit, is returned.
+    ///
     /// [spec]: https://tc39.es/ecma262/#sec-execute-async-module
-    fn execute_async(&self, module_self: &Module, context: &mut Context) {
+    fn execute_async(&self, module_self: &Module, context: &mut Context) -> JsResult<()> {
         // 1. Assert: module.[[Status]] is either evaluating or evaluating-async.
         debug_assert!(matches!(
             &*self.status.borrow(),
@@ -1518,7 +1527,6 @@ impl SourceTextModule {
         // 9. Perform ! module.ExecuteModule(capability).
         // 10. Return unused.
         self.execute(module_self, Some(capability), context)
-            .expect("async modules cannot directly throw");
     }
 
     /// Abstract operation [`GatherAvailableAncestors ( module, execList )`][spec].
@@ -1527,7 +1535,9 @@ impl SourceTextModule {
     #[allow(clippy::mutable_key_type)]
     fn gather_available_ancestors(&self, exec_list: &mut FxHashSet<Module>) {
         // 1. For each Cyclic Module Record m of module.[[AsyncParentModules]], do
-        let parents = std::mem::take(&mut *self.async_parent_modules.borrow_mut());
+        // They stay in the list until this module has run, for `AsyncModuleExecutionRejected` in case
+        // it fails.
+        let parents = self.async_parent_modules.borrow().clone();
         for m in parents {
             let ModuleKind::SourceText(m_src) = m.kind() else {
                 continue;
@@ -2092,6 +2102,7 @@ fn async_module_execution_fulfilled(module: &Module, context: &mut Context) -> J
 
     // 9. Perform GatherAvailableAncestors(module, execList).
     module_src.gather_available_ancestors(&mut ancestors);
+    module_src.async_parent_modules.borrow_mut().clear();
 
     // 10. 10. Assert: All elements of execList have their
     // [[AsyncEvaluationOrder]] field set to an integer,
@@ -2118,6 +2129,9 @@ fn async_module_execution_fulfilled(module: &Module, context: &mut Context) -> J
         *async_evaluation_order
     });
 
+    // The first error that ECMAScript code can't catch. It ends its module, but the others are ready.
+    let mut uncatchable = None;
+
     // 12. For each Cyclic Module Record m of sortedExecList, do
     for m in sorted_exec_list {
         let ModuleKind::SourceText(m_src) = m.kind() else {
@@ -2135,7 +2149,10 @@ fn async_module_execution_fulfilled(module: &Module, context: &mut Context) -> J
         let has_tla = m_src.code.has_tla;
         if has_tla {
             // i. Perform ExecuteAsyncModule(m).
-            m_src.execute_async(&m, context);
+            if let Err(e) = m_src.execute_async(&m, context) {
+                async_module_execution_rejected(&m, &e, context)?;
+                uncatchable.get_or_insert(e);
+            }
             continue;
         }
         // c. Else,
@@ -2144,16 +2161,23 @@ fn async_module_execution_fulfilled(module: &Module, context: &mut Context) -> J
 
         // c.ii. If result is an abrupt completion, then
         if let Err(e) = result {
-            // eagerly convert to an opaque error so that we can exit immediately
-            // if there was an EngineError.
-            let e = &JsError::from_opaque(e.into_opaque(context)?);
+            // One error object for all modules that fail with it.
+            let e = if e.is_catchable() {
+                JsError::from_opaque(e.into_opaque(context)?)
+            } else {
+                e
+            };
 
             // 1. Perform AsyncModuleExecutionRejected(m, result.[[Value]]).
-            async_module_execution_rejected(module, e, context)?;
+            async_module_execution_rejected(&m, &e, context)?;
+            if !e.is_catchable() {
+                uncatchable.get_or_insert(e);
+            }
             continue;
         }
 
         // iii. Else,
+        m_src.async_parent_modules.borrow_mut().clear();
         // iii.1. Set m.[[AsyncEvaluationOrder]] to done.
         // iii.2. Set m.[[Status]] to evaluated.
         m_src.status.borrow_mut().transition(|status| match status {
@@ -2185,10 +2209,13 @@ fn async_module_execution_fulfilled(module: &Module, context: &mut Context) -> J
         }
     }
     // 13. Return unused.
-    Ok(())
+    uncatchable.map_or(Ok(()), Err)
 }
 
 /// Abstract operation [`AsyncModuleExecutionRejected ( module, error )`][spec].
+///
+/// An error that ECMAScript code can't catch is recorded for the module and the ones that wait for it,
+/// but it can't reject their promises.
 ///
 /// [spec]: https://tc39.es/ecma262/#sec-async-module-execution-rejected
 fn async_module_execution_rejected(
@@ -2240,7 +2267,9 @@ fn async_module_execution_rejected(
         let status = module_src.status.borrow();
 
         // 9. If module.[[TopLevelCapability]] is not empty, then
-        if let Some(cap) = status.top_level_capability() {
+        if let Some(cap) = status.top_level_capability()
+            && error.is_catchable()
+        {
             // a. Assert: module.[[CycleRoot]] is module.
             debug_assert_eq!(status.cycle_root(), Some(module));
 

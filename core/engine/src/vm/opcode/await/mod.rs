@@ -68,23 +68,14 @@ impl Await {
                     // b. Suspend prevContext.
                     // c. Push asyncContext onto the execution context stack; asyncContext is now the running execution context.
                     // d. Resume the suspended evaluation of asyncContext using NormalCompletion(value) as the result of the operation that suspended it.
-                    let mut r#gen = captures.take().js_expect("should only run once")?;
+                    let r#gen = captures.take().js_expect("should only run once")?;
 
-                    // NOTE: We need to get the object before resuming, since it could clear the stack.
-                    let async_generator = r#gen.async_generator_object()?;
-
-                    r#gen.resume(
-                        Some(args.get_or_undefined(0).clone()),
+                    resume(
+                        r#gen,
+                        args.get_or_undefined(0).clone(),
                         GeneratorResumeKind::Normal,
                         context,
-                    );
-
-                    if let Some(async_generator) = async_generator {
-                        async_generator
-                            .downcast_mut::<AsyncGenerator>()
-                            .js_expect("must be async generator")?
-                            .context = Some(r#gen);
-                    }
+                    )?;
 
                     // e. Assert: When we reach this step, asyncContext has already been removed from the execution context stack and prevContext is the currently running execution context.
                     // f. Return undefined.
@@ -109,23 +100,14 @@ impl Await {
                     // d. Resume the suspended evaluation of asyncContext using ThrowCompletion(reason) as the result of the operation that suspended it.
                     // e. Assert: When we reach this step, asyncContext has already been removed from the execution context stack and prevContext is the currently running execution context.
                     // f. Return undefined.
-                    let mut r#gen = captures.take().js_expect("should only run once")?;
+                    let r#gen = captures.take().js_expect("should only run once")?;
 
-                    // NOTE: We need to get the object before resuming, since it could clear the stack.
-                    let async_generator = r#gen.async_generator_object()?;
-
-                    r#gen.resume(
-                        Some(args.get_or_undefined(0).clone()),
+                    resume(
+                        r#gen,
+                        args.get_or_undefined(0).clone(),
                         GeneratorResumeKind::Throw,
                         context,
-                    );
-
-                    if let Some(async_generator) = async_generator {
-                        async_generator
-                            .downcast_mut::<AsyncGenerator>()
-                            .js_expect("must be async generator")?
-                            .context = Some(r#gen);
-                    }
+                    )?;
 
                     Ok(JsValue::undefined())
                 },
@@ -147,6 +129,34 @@ impl Await {
 
         context.vm.set_return_value(return_value);
         context.handle_yield()
+    }
+}
+
+/// Resumes the body of an async function or async generator that waited for a promise.
+///
+/// The body turns each exception into a rejected promise, so only an error that ECMAScript code
+/// can't catch, such as a runtime limit, is returned. It ends the job that resumed the body.
+fn resume(
+    mut body: GeneratorContext,
+    value: JsValue,
+    resume_kind: GeneratorResumeKind,
+    context: &mut Context,
+) -> JsResult<()> {
+    // NOTE: We need to get the object before resuming, since it could clear the stack.
+    let async_generator = body.async_generator_object()?;
+    let result = body.resume(Some(value), resume_kind, context);
+
+    if let Some(async_generator) = async_generator {
+        let async_generator = async_generator
+            .downcast::<AsyncGenerator>()
+            .ok()
+            .js_expect("must be async generator")?;
+        return AsyncGenerator::suspend(&async_generator, body, result);
+    }
+
+    match result {
+        CompletionRecord::Throw(err) => Err(err),
+        CompletionRecord::Normal(_) | CompletionRecord::Return(_) => Ok(()),
     }
 }
 

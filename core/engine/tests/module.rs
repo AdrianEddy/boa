@@ -5,8 +5,12 @@ use std::future;
 use std::rc::Rc;
 
 use boa_engine::builtins::promise::PromiseState;
-use boa_engine::module::{ModuleLoader, Referrer};
-use boa_engine::{Context, JsResult, JsString, Module, Source, js_string};
+use boa_engine::module::{MapModuleLoader, ModuleLoader, Referrer};
+use boa_engine::{
+    Context, JsData, JsObject, JsResult, JsString, JsValue, Module, NativeFunction, Source,
+    js_string,
+};
+use boa_gc::{Finalize, Trace};
 
 #[test]
 fn test_json_module_from_str() {
@@ -450,5 +454,82 @@ fn test_dynamic_import_symbol_key() {
             );
         }
         PromiseState::Pending => panic!("Dynamic import is still pending"),
+    }
+}
+
+fn insert(loader: &MapModuleLoader, name: &str, source: &str, context: &mut Context) {
+    let module = Module::parse(Source::from_bytes(source), None, context).unwrap();
+    loader.insert(name, module);
+}
+
+/// A module that throws after the dependency that it waited for has finished rejects its own promise
+/// and the ones of the modules that wait for it.
+#[test]
+fn an_exception_after_an_async_dependency_rejects_the_importers() {
+    let loader = Rc::new(MapModuleLoader::new());
+    let context = &mut Context::builder()
+        .module_loader(loader.clone())
+        .build()
+        .unwrap();
+    for source in ["import 'thrower'", "import 'thrower'; await null"] {
+        insert(&loader, "dependency", "await null", context);
+        insert(
+            &loader,
+            "thrower",
+            "import 'dependency'; throw 'thrown'",
+            context,
+        );
+        let importer = Module::parse(Source::from_bytes(source), None, context).unwrap();
+        let promise = importer.load_link_evaluate(context);
+        context.run_jobs().unwrap();
+        assert_eq!(
+            promise.state(),
+            PromiseState::Rejected(js_string!("thrown").into()),
+            "{source}"
+        );
+    }
+}
+
+/// An object that shows whether it is alive.
+#[derive(Debug, Clone, Trace, Finalize, JsData)]
+struct Token(#[unsafe_ignore_trace] Rc<()>);
+
+/// A dependency lives as long as its loader, but the modules that waited for it don't.
+#[test]
+fn a_finished_async_dependency_lets_its_importers_go() {
+    let loader = Rc::new(MapModuleLoader::new());
+    let context = &mut Context::builder()
+        .module_loader(loader.clone())
+        .build()
+        .unwrap();
+    let token = Rc::new(());
+    let new_token = NativeFunction::from_copy_closure_with_captures(
+        |_, _, token: &Token, _| Ok(JsObject::from_proto_and_data(None, token.clone()).into()),
+        Token(token.clone()),
+    );
+    context
+        .register_global_callable(js_string!("newToken"), 0, new_token)
+        .unwrap();
+
+    for name in ["dependency", "between"] {
+        insert(&loader, "dependency", "await null", context);
+        insert(&loader, "between", "import 'dependency'", context);
+        let source = format!("import '{name}'; const token = newToken(); export {{ token }};");
+        let importer = Module::parse(Source::from_bytes(&source), None, context).unwrap();
+        importer.load(context);
+        context.run_jobs().unwrap();
+        importer.link(context).unwrap();
+        let promise = importer.evaluate(context).unwrap();
+        assert_eq!(promise.state(), PromiseState::Pending, "{name}");
+        context.run_jobs().unwrap();
+        assert_eq!(
+            promise.state(),
+            PromiseState::Fulfilled(JsValue::undefined())
+        );
+        assert_eq!(Rc::strong_count(&token), 3, "the token of the importer");
+
+        drop((importer, promise));
+        boa_gc::force_collect();
+        assert_eq!(Rc::strong_count(&token), 2, "{name} holds its importer");
     }
 }
