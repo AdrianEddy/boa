@@ -121,8 +121,8 @@ pub trait NativeProperties: NativeObject + Sized {
 
     /// The attributes of a native property.
     ///
-    /// A property that was once described as not configurable must stay so, and as enumerable as it was. All that can change
-    /// is that it becomes read-only, and then it must keep its value too.
+    /// A property that was once described as not configurable must stay so, and as enumerable as it was. If it is writable it
+    /// can become read-only; once it is read-only it must stay so and keep its value.
     fn attributes(&self, _index: usize) -> Attribute {
         Attribute::all()
     }
@@ -443,13 +443,13 @@ fn native_delete<T: NativeProperties>(
         return ordinary_delete(obj, key, context);
     };
     let object = typed::<T>(obj);
-    let attributes = object.borrow().data().attributes(index);
-    // The property stays, which a `true` must not hide where the object can't get a property back. The type can have made the
-    // object non-extensible.
-    if !attributes.contains(Attribute::CONFIGURABLE) || !obj.extensible() {
-        return Ok(false);
-    }
-    Ok(T::delete(object, index, context)? && obj.extensible())
+    // The property stays, which a `true` must not hide where the property is fixed or the object can't get one back. Asked again
+    // afterwards, as the type can have changed either.
+    let can_go = || {
+        let attributes = object.borrow().data().attributes(index);
+        attributes.contains(Attribute::CONFIGURABLE) && obj.extensible()
+    };
+    Ok(can_go() && T::delete(object, index, context)? && can_go())
 }
 
 fn native_own_property_keys<T: NativeProperties>(

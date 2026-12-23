@@ -321,7 +321,8 @@ fn the_attributes_are_the_types() {
     ]);
 }
 
-/// A number that is read-only from the start, with the default of `define`. Nothing may ask it for a write.
+/// A number that is read-only from the start, with the default of `define`. Nothing may ask it for a write. A `delete` makes it
+/// fixed, and says that it went.
 #[derive(Debug, Trace, Finalize, JsData)]
 struct ReadOnly {
     #[unsafe_ignore_trace]
@@ -340,6 +341,12 @@ impl NativeProperties for ReadOnly {
 
     fn set(_: &JsObject<Self>, _: usize, _: JsValue, _: &mut Context) -> JsResult<bool> {
         panic!("a write of a read-only property")
+    }
+
+    fn delete(object: &JsObject<Self>, _: usize, _: &mut Context) -> JsResult<bool> {
+        let mut object = object.borrow_mut();
+        object.data_mut().attributes.remove(Attribute::CONFIGURABLE);
+        Ok(true)
     }
 
     fn attributes(&self, _: usize) -> Attribute {
@@ -396,6 +403,24 @@ fn a_read_only_property_is_never_asked_for_a_write() {
     let value = context.eval(Source::from_bytes(source)).expect("a value");
     let text = value.as_string().expect("a text").to_std_string_escaped();
     assert_eq!(text, "42,42,false,TypeError,TypeError");
+}
+
+#[test]
+fn a_property_that_its_type_fixes_is_not_said_to_be_deleted() {
+    let context = &mut Context::default();
+    let object = NativeObjectTemplate::new(None).create(ReadOnly {
+        attributes: Attribute::ENUMERABLE | Attribute::CONFIGURABLE,
+    });
+    context
+        .register_global_property(js_string!("o"), object, Attribute::all())
+        .expect("a fresh global");
+    let source =
+        "const p = new Proxy(o, { deleteProperty: (t, k) => Reflect.deleteProperty(t, k) });
+        const is = () => Object.getOwnPropertyDescriptor(o, 'x').configurable;
+        [is(), delete p.x, is(), delete o.x, Object.isExtensible(o)].join()";
+    let value = context.eval(Source::from_bytes(source)).expect("a value");
+    let text = value.as_string().expect("a text").to_std_string_escaped();
+    assert_eq!(text, "true,false,false,false,true");
 }
 
 #[test]

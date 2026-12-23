@@ -874,6 +874,7 @@ fn native_property_inline_cache() -> JsResult<()> {
         while !single.borrow().shape().is_unique() {
             assert!(single.set_prototype(Some(JsObject::with_null_proto())));
         }
+        let own = single.borrow().shape().clone();
         for adds in [false, true] {
             if adds {
                 single.create_data_property(js_string!("more"), 7, context)?;
@@ -884,7 +885,7 @@ fn native_property_inline_cache() -> JsResult<()> {
                 assert_eq!(value, expected);
             }
         }
-        assert!(single.borrow().shape().is_unique());
+        assert_eq!(single.borrow().shape().to_addr_usize(), own.to_addr_usize());
         let entries = code.ic[0].entries.borrow();
         assert_eq!(entries.len(), 2, "{source}");
         assert_eq!(entries[1].slot.index, 1);
