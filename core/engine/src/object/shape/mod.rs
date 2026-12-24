@@ -184,6 +184,15 @@ impl Shape {
         }
     }
 
+    /// Demands that an object which gets another property gets another shape as well.
+    ///
+    /// A [`SharedShape`] is never changed in place. See [`UniqueShape::insert_property_transition`].
+    pub(crate) fn freeze_absent_properties(&self) {
+        if let Inner::Unique(shape) = &self.inner {
+            shape.freeze_absent_properties();
+        }
+    }
+
     /// Lookup a property in the shape
     #[inline]
     pub(crate) fn lookup(&self, key: &PropertyKey) -> Option<Slot> {

@@ -1,4 +1,7 @@
-use std::{cell::RefCell, fmt::Debug};
+use std::{
+    cell::{Cell, RefCell},
+    fmt::Debug,
+};
 
 use boa_gc::{Finalize, Gc, GcRefCell, Trace, WeakGc};
 
@@ -20,6 +23,11 @@ struct Inner {
 
     /// The prototype of the shape.
     prototype: GcRefCell<JsPrototype>,
+
+    /// Whether something relies on the absence of a property, see
+    /// [`UniqueShape::freeze_absent_properties`].
+    #[unsafe_ignore_trace]
+    absent_properties_frozen: Cell<bool>,
 }
 
 /// Represents a [`Shape`] that is not shared with any other object.
@@ -40,6 +48,7 @@ impl UniqueShape {
             inner: Gc::new(Inner {
                 property_table: RefCell::new(property_table),
                 prototype: GcRefCell::new(prototype),
+                absent_properties_frozen: Cell::new(false),
             }),
         }
     }
@@ -58,15 +67,34 @@ impl UniqueShape {
         self.inner.prototype.borrow().clone()
     }
 
+    /// Makes the next inserted property create a new [`UniqueShape`].
+    ///
+    /// An inline cache that remembers a property of the prototype relies on the object not having
+    /// that property itself.
+    pub(crate) fn freeze_absent_properties(&self) {
+        self.inner.absent_properties_frozen.set(true);
+    }
+
     /// Get the property table of the [`UniqueShape`].
     fn property_table(&self) -> &RefCell<PropertyTableInner> {
         &self.inner.property_table
     }
 
     /// Inserts a new property into the [`UniqueShape`].
+    ///
+    /// The shape is changed in place, because the properties that it has stay where they are. If
+    /// something relies on the absence of a property, the current shape will be invalidated, and a
+    /// new [`UniqueShape`] will be returned.
     pub(crate) fn insert_property_transition(&self, key: TransitionKey) -> Self {
         let mut property_table = self.property_table().borrow_mut();
         property_table.insert(key.property_key, key.attributes);
+
+        if self.inner.absent_properties_frozen.get() {
+            let property_table = std::mem::take(&mut *property_table);
+            let prototype = self.inner.prototype.borrow_mut().take();
+            return Self::new(prototype, property_table);
+        }
+
         self.clone()
     }
 
@@ -147,9 +175,13 @@ impl UniqueShape {
         if slot.attributes.width_match(key.attributes) {
             slot.attributes = key.attributes;
             property_table.keys[index].1.attributes = key.attributes;
-            // TODO: invalidate the pointer.
+
+            // We need to create a new unique shape,
+            // to invalidate any pointers to this shape i.e inline caches.
+            let property_table = std::mem::take(&mut *property_table);
+            let prototype = self.inner.prototype.borrow_mut().take();
             return ChangeTransition {
-                shape: self.clone().into(),
+                shape: Self::new(prototype, property_table).into(),
                 action: ChangeTransitionAction::Nothing,
             };
         }

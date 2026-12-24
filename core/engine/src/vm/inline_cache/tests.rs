@@ -672,3 +672,144 @@ fn super_property_is_written_to_the_receiver() {
         TestAction::assert_eq("heir[0]", 9),
     ]);
 }
+
+#[test]
+fn setter_that_becomes_undefined_refuses_a_value() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            const set = (o, value) => { "use strict"; o.name = value; };
+            const own = { get name() { return 1; }, set name(value) {} };
+            const heir = Object.create(own);
+            set(own, 2);
+            set(own, 2);
+            set(heir, 2);
+            set(heir, 2);
+            Object.defineProperty(own, "name", { set: undefined });
+        "#}),
+        TestAction::assert_native_error(
+            "set(own, 3)",
+            crate::JsNativeErrorKind::Type,
+            "cannot set non-writable property: name",
+        ),
+        TestAction::assert_native_error(
+            "set(heir, 3)",
+            crate::JsNativeErrorKind::Type,
+            "cannot set non-writable property: name",
+        ),
+    ]);
+}
+
+#[test]
+fn getter_and_setter_that_change_the_object_leave_no_wrong_place() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            const get = o => o.name;
+            const make = () => ({ a: 1, get name() { delete this.a; return "name"; }, b: 2 });
+            const o1 = make();
+            get(o1);
+
+            const p = { a: 1, get name() { delete p.a; return "name"; } };
+            const o2 = Object.create(p);
+            get(o2);
+
+            const set = (o, value) => { o.name = value; };
+            const seen = [];
+            const o3 = { a: 1, set name(value) { delete this.a; seen.push(value); } };
+            set(o3, 1);
+            set(o3, 2);
+        "#}),
+        TestAction::assert_eq("get(o1)", js_string!("name")),
+        TestAction::assert_eq("get(o2)", js_string!("name")),
+        TestAction::assert_eq("seen.join()", js_string!("1,2")),
+    ]);
+}
+
+#[test]
+fn lazy_getter_is_called_once() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            let calls = 0;
+            const get = o => o.name;
+            const twice = o => {
+                calls = 0;
+                return [get(o), get(o), get(o), calls].join();
+            };
+
+            // It replaces itself, or it defines a property in front of the prototype's.
+            const itself = {
+                before: "before",
+                get name() { calls++; delete this.name; return this.name = "value " + calls; },
+                after: "after",
+            };
+            class A {
+                get name() {
+                    calls++;
+                    Object.defineProperty(this, "name", { value: "value " + calls });
+                    return this.name;
+                }
+            }
+
+            // The same for a setter.
+            class B {
+                set name(value) {
+                    Object.defineProperty(this, "name", { value });
+                }
+            }
+            const set = (o, value) => { "use strict"; o.name = value; };
+            const b = new B();
+            set(b, 1);
+        "#}),
+        TestAction::assert_eq("twice(itself)", js_string!("value 1,value 1,value 1,1")),
+        TestAction::assert_eq("twice(new A())", js_string!("value 1,value 1,value 1,1")),
+        TestAction::assert_eq("twice(new A())", js_string!("value 1,value 1,value 1,1")),
+        TestAction::assert_native_error(
+            "set(b, 2)",
+            crate::JsNativeErrorKind::Type,
+            "cannot set non-writable property: name",
+        ),
+        TestAction::assert_eq("b.name", 1),
+    ]);
+}
+
+// `new Object()` and the built-in objects have shapes of their own, which are changed in place.
+#[test]
+fn object_with_a_unique_shape_gets_or_changes_a_property() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            const text = o => o.toString();
+            text(Math);
+            text(Math);
+            const before = text(Math);
+            Math.toString = () => "own";
+
+            const set = (o, value) => { o.name = value; };
+            Reflect.name = 0;
+            set(Reflect, 1);
+            set(Reflect, 2);
+            Object.defineProperty(Reflect, "name", { writable: false });
+            set(Reflect, 3);
+
+            const plain = new Object();
+            text(plain);
+            text(plain);
+            plain.toString = () => "own";
+            plain.name = 0;
+            set(plain, 1);
+            set(plain, 2);
+            Object.freeze(plain);
+            set(plain, 3);
+
+            const call = f => f.call(null, 1, 2);
+            call(Math.max);
+            call(Math.max);
+            Math.max.call = () => "own";
+        "#}),
+        TestAction::assert_eq("before", js_string!("[object Math]")),
+        TestAction::assert_eq("text(Math)", js_string!("own")),
+        TestAction::assert_eq("Reflect.name", 2),
+        TestAction::assert_eq("text(plain)", js_string!("own")),
+        TestAction::assert_eq("plain.name", 2),
+        TestAction::assert_eq("call(Math.max)", js_string!("own")),
+        TestAction::assert_eq("call(Math.min)", 1),
+    ]);
+}

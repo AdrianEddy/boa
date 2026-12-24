@@ -36,7 +36,7 @@ fn set_by_name(
         let slot_index = slot.index as usize;
 
         if slot.attributes.is_accessor_descriptor() {
-            let result = if slot.attributes.contains(SlotAttributes::PROTOTYPE) {
+            let setter = if slot.attributes.contains(SlotAttributes::PROTOTYPE) {
                 let prototype = shape.prototype().expect("prototype should have value");
                 let prototype = prototype.borrow();
 
@@ -45,20 +45,18 @@ fn set_by_name(
                 object_borrowed.properties().storage[slot_index + 1].clone()
             };
 
-            drop(object_borrowed);
-            if slot.attributes.has_set() && result.is_object() {
-                result.as_object().expect("should contain getter").call(
-                    receiver,
-                    std::slice::from_ref(&value),
-                    context,
-                )?;
+            // NOTE: A setter that has become `undefined` refuses the value.
+            if let Some(setter) = setter.as_object() {
+                drop(object_borrowed);
+                setter.call(receiver, std::slice::from_ref(&value), context)?;
+                return Ok(());
             }
         } else {
             drop(object_borrowed);
             let mut object_borrowed = object.borrow_mut();
             object_borrowed.properties_mut().storage[slot_index] = value.clone();
+            return Ok(());
         }
-        return Ok(());
     }
     drop(object_borrowed);
 

@@ -11,6 +11,7 @@ use crate::{
         Shape, WeakShape,
         slot::{Slot, SlotAttributes},
     },
+    property::PropertyKey,
 };
 
 #[cfg(test)]
@@ -70,18 +71,40 @@ impl InlineCache {
         }
     }
 
+    /// Remembers that an object with this shape has the property at `slot`, or that its prototype has
+    /// it there if the slot says so.
     pub(crate) fn set(&self, shape: &Shape, slot: Slot) {
         if self.megamorphic.get() {
             return;
         }
 
-        let prototype_shape = if slot.attributes.contains(SlotAttributes::PROTOTYPE) {
-            shape
-                .prototype()
-                .map(|prototype| prototype.borrow().shape().into())
+        // A getter or setter was called after the property had been found, and it can have changed
+        // the object and the prototype, so search again.
+        let key = PropertyKey::from(self.name.clone());
+        let own = shape.lookup(&key);
+        let (found, prototype_shape) = if slot.attributes.contains(SlotAttributes::PROTOTYPE) {
+            let Some(prototype) = shape.prototype() else {
+                return;
+            };
+            if own.is_some() {
+                return;
+            }
+            let prototype = prototype.borrow();
+            let prototype_shape = prototype.shape();
+            (prototype_shape.lookup(&key), Some(prototype_shape.into()))
         } else {
-            None
+            (own, None)
         };
+        let attributes = slot
+            .attributes
+            .difference(SlotAttributes::INLINE_CACHE_BITS);
+        if found != Some(Slot { attributes, ..slot }) {
+            return;
+        }
+
+        if prototype_shape.is_some() {
+            shape.freeze_absent_properties();
+        }
 
         let mut entries = self.entries.borrow_mut();
 
