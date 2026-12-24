@@ -11,13 +11,16 @@ use crate::{
 };
 use boa_macros::js_str;
 
+/// Sets a property by name, on `this` if there is one (`super.name = value`), and on the object
+/// itself otherwise.
 fn set_by_name(
     value: RegisterOperand,
     value_object: &JsValue,
-    receiver: &JsValue,
+    this: Option<&JsValue>,
     index: IndexOperand,
     context: &mut Context,
 ) -> JsResult<()> {
+    let receiver = this.unwrap_or(value_object);
     let value = context.vm.get_register(value.into()).clone();
 
     let object = value_object.to_object(context)?;
@@ -26,7 +29,10 @@ fn set_by_name(
     let ic = &context.vm.frame().code_block().ic[usize::from(index)];
 
     let object_borrowed = object.borrow();
-    if is_ordinary && let Some((shape, slot)) = ic.get(object_borrowed.shape()) {
+    if is_ordinary
+        && let Some((shape, slot)) = ic.get(object_borrowed.shape())
+        && (slot.attributes.is_accessor_descriptor() || this.is_none())
+    {
         let slot_index = slot.index as usize;
 
         if slot.attributes.is_accessor_descriptor() {
@@ -47,11 +53,6 @@ fn set_by_name(
                     context,
                 )?;
             }
-        } else if slot.attributes.contains(SlotAttributes::PROTOTYPE) {
-            let prototype = shape.prototype().expect("prototype should have value");
-            let mut prototype = prototype.borrow_mut();
-
-            prototype.properties_mut().storage[slot_index] = value.clone();
         } else {
             drop(object_borrowed);
             let mut object_borrowed = object.borrow_mut();
@@ -73,7 +74,11 @@ fn set_by_name(
 
     // Cache the property.
     let slot = *context.slot();
-    if is_ordinary && succeeded && slot.is_cacheable() {
+    if is_ordinary
+        && succeeded
+        && slot.is_cacheable()
+        && (slot.attributes.is_accessor_descriptor() || this.is_none())
+    {
         let ic = &context.vm.frame().code_block.ic[usize::from(index)];
         let object_borrowed = object.borrow();
         let shape = object_borrowed.shape();
@@ -97,7 +102,7 @@ impl SetPropertyByName {
         context: &mut Context,
     ) -> JsResult<()> {
         let object = context.vm.get_register(object.into()).clone();
-        set_by_name(value, &object, &object, index, context)
+        set_by_name(value, &object, None, index, context)
     }
 }
 
@@ -127,7 +132,7 @@ impl SetPropertyByNameWithThis {
     ) -> JsResult<()> {
         let value_object = context.vm.get_register(object.into()).clone();
         let receiver = context.vm.get_register(receiver.into()).clone();
-        set_by_name(value, &value_object, &receiver, index, context)
+        set_by_name(value, &value_object, Some(&receiver), index, context)
     }
 }
 
@@ -155,6 +160,9 @@ impl SetPropertyByValue {
         ),
         context: &mut Context,
     ) -> JsResult<()> {
+        // `super[key] = value` has a receiver of its own.
+        let is_receiver = usize::from(receiver) == usize::from(object);
+
         let value = context.vm.get_register(value.into()).clone();
         let key = context.vm.get_register(key.into()).clone();
         let receiver = context.vm.get_register(receiver.into()).clone();
@@ -165,7 +173,8 @@ impl SetPropertyByValue {
 
         // Fast Path:
         'fast_path: {
-            if object.is_array()
+            if is_receiver
+                && object.is_array()
                 && let PropertyKey::Index(index) = &key
             {
                 let mut object_borrowed = object.borrow_mut();

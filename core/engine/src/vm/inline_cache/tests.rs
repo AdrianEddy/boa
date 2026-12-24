@@ -624,3 +624,51 @@ fn no_place_is_cached_for_an_object_with_methods_of_its_own() -> JsResult<()> {
 
     Ok(())
 }
+
+#[test]
+fn super_property_is_written_to_the_receiver() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            class A {}
+            A.prototype.name = "a";
+            class B extends A {
+                setName(value) {
+                    super.name = value;
+                }
+            }
+            class C extends B {
+                setOther(value) {
+                    super.name = value;
+                }
+            }
+
+            const b = new B();
+            // `super` and `this` are the same object.
+            B.prototype.setName.call(A.prototype, 1);
+            b.setName(2);
+
+            const c = new C();
+            // The property is in the prototype of `super`, which is `this`.
+            C.prototype.setOther.call(A.prototype, 3);
+            C.prototype.setOther.call(B.prototype, 4);
+            c.setOther(5);
+        "#}),
+        TestAction::assert_eq("A.prototype.name", 3),
+        TestAction::assert_eq("B.prototype.name", 4),
+        TestAction::assert_eq("b.name", 2),
+        TestAction::assert_eq("c.name", 5),
+        TestAction::assert("Object.hasOwn(b, 'name') && Object.hasOwn(c, 'name')"),
+        TestAction::run(indoc! {r#"
+            const prototype = [1, 2];
+            const heir = {
+                __proto__: prototype,
+                setFirst(value) {
+                    super[0] = value;
+                },
+            };
+            heir.setFirst(9);
+        "#}),
+        TestAction::assert_eq("prototype.join()", js_string!("1,2")),
+        TestAction::assert_eq("heir[0]", 9),
+    ]);
+}
