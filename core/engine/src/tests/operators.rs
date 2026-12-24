@@ -1215,7 +1215,7 @@ fn assignments_that_wait_in_a_generator_or_an_async_function() {
 /// Each operator gives the same number for integers as for floats, and where the optimizer folds it.
 #[test]
 fn integer_and_float_operands_agree() {
-    const BINARY: &[&str] = &["+", "-", "*", "%", "&", "|", "^", "<<", ">>", ">>>"];
+    const BINARY: &[&str] = &["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>"];
     const NUMBERS: &[&str] = &[
         "0",
         "1",
@@ -1290,6 +1290,7 @@ fn integer_and_float_operands_agree() {
         ),
         TestAction::assert("Object.is(numbers[11] % -1, -0)"),
         TestAction::assert("Object.is(~2147483647 % -1, -0)"),
+        TestAction::assert("Object.is(0 / -5, -0)"),
         TestAction::assert_eq("-~2147483647", 2_147_483_648_i64),
     ]);
 }
