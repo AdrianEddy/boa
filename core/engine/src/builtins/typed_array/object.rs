@@ -48,6 +48,9 @@ impl JsData for TypedArray {
             __delete__: typed_array_exotic_delete,
             __own_property_keys__: typed_array_exotic_own_property_keys,
             __prevent_extensions__: typed_array_exotic_prevent_extensions,
+            // Names like `Infinity` are numeric keys.
+            ordinary_named_get: false,
+            ordinary_named_set: false,
             ..ORDINARY_INTERNAL_METHODS
         };
 

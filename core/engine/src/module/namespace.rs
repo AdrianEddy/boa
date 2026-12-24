@@ -55,6 +55,8 @@ impl JsData for ModuleNamespace {
             __set__: module_namespace_exotic_set,
             __delete__: module_namespace_exotic_delete,
             __own_property_keys__: module_namespace_exotic_own_property_keys,
+            ordinary_named_get: false,
+            ordinary_named_set: false,
             ..ORDINARY_INTERNAL_METHODS
         };
 

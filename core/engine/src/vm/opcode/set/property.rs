@@ -21,11 +21,12 @@ fn set_by_name(
     let value = context.vm.get_register(value.into()).clone();
 
     let object = value_object.to_object(context)?;
+    let is_ordinary = object.vtable().ordinary_named_set;
 
     let ic = &context.vm.frame().code_block().ic[usize::from(index)];
 
     let object_borrowed = object.borrow();
-    if let Some((shape, slot)) = ic.get(object_borrowed.shape()) {
+    if is_ordinary && let Some((shape, slot)) = ic.get(object_borrowed.shape()) {
         let slot_index = slot.index as usize;
 
         if slot.attributes.is_accessor_descriptor() {
@@ -72,7 +73,7 @@ fn set_by_name(
 
     // Cache the property.
     let slot = *context.slot();
-    if succeeded && slot.is_cacheable() {
+    if is_ordinary && succeeded && slot.is_cacheable() {
         let ic = &context.vm.frame().code_block.ic[usize::from(index)];
         let object_borrowed = object.borrow();
         let shape = object_borrowed.shape();

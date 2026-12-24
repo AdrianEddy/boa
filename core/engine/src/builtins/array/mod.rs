@@ -66,6 +66,8 @@ pub(crate) struct Array;
 /// [spec]: https://tc39.es/ecma262/#sec-array-exotic-objects
 pub(crate) static ARRAY_EXOTIC_INTERNAL_METHODS: InternalObjectMethods = InternalObjectMethods {
     __define_own_property__: array_exotic_define_own_property,
+    // A new `length` is checked, and a smaller one removes elements.
+    ordinary_named_set: false,
     ..ORDINARY_INTERNAL_METHODS
 };
 

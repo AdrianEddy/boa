@@ -389,6 +389,8 @@ pub(crate) const ORDINARY_INTERNAL_METHODS: InternalObjectMethods = InternalObje
     __own_property_keys__: ordinary_own_property_keys,
     __call__: non_existent_call,
     __construct__: non_existent_construct,
+    ordinary_named_get: true,
+    ordinary_named_set: true,
 };
 
 /// The internal representation of the internal methods of a `JsObject`.
@@ -451,6 +453,20 @@ pub struct InternalObjectMethods {
         argument_count: usize,
         context: &mut InternalMethodCallContext<'_>,
     ) -> JsResult<CallValue>,
+
+    /// Whether an inline cache can answer `[[Get]]` for a property name.
+    ///
+    /// The cache compares the shape of an object and doesn't ask the object, and an object that
+    /// answers in its own way can have the shape of one that doesn't. So an exotic object has to
+    /// clear this, unless its methods do what the ordinary ones do for every name that isn't an
+    /// array index.
+    pub(crate) ordinary_named_get: bool,
+
+    /// Whether an inline cache can do `[[Set]]` for a property name, which is then no more than
+    /// writing the value to its slot.
+    ///
+    /// See [`InternalObjectMethods::ordinary_named_get`].
+    pub(crate) ordinary_named_set: bool,
 }
 
 /// The return value of an internal method (`[[Call]]` or `[[Construct]]`).

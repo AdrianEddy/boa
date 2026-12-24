@@ -1,5 +1,6 @@
 use boa_gc::Gc;
 use boa_parser::Source;
+use indoc::indoc;
 
 use crate::{
     Context, JsObject, JsResult, JsValue, TestAction,
@@ -502,4 +503,124 @@ fn prototype_property_redefined_after_cached_load() {
         TestAction::run(r#"Object.defineProperty(p, "x", { value: 3, configurable: true });"#),
         TestAction::assert_eq("get(o)", 3),
     ]);
+}
+
+#[test]
+fn proxy_is_not_answered_from_the_place_of_a_plain_object() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            const text = o => o.toString();
+            text({});
+            text({});
+
+            const constructorOf = o => o.constructor;
+            constructorOf({});
+            constructorOf({});
+
+            // The setter is in the prototype, so `{}` keeps its shape.
+            const seen = [];
+            Object.defineProperty(Object.prototype, "name", {
+                set(value) { seen.push("setter " + value); },
+                configurable: true,
+            });
+            const setName = (o, value) => { o.name = value; };
+            setName({}, 1);
+            setName({}, 2);
+            const proxy = new Proxy({}, {
+                set(target, key, value) {
+                    seen.push("handler " + value);
+                    return true;
+                },
+            });
+            setName(proxy, 3);
+            delete Object.prototype.name;
+        "#}),
+        TestAction::assert_eq(
+            r#"text(new Proxy({}, { get: () => () => "handler" }))"#,
+            js_string!("handler"),
+        ),
+        TestAction::assert_eq("constructorOf(new Proxy({ constructor: 5 }, {}))", 5),
+        TestAction::assert_eq("seen.join()", js_string!("setter 1,setter 2,handler 3")),
+        // The other way round.
+        TestAction::assert_eq("text({})", js_string!("[object Object]")),
+    ]);
+}
+
+#[test]
+fn typed_array_is_not_answered_from_the_place_of_a_plain_object() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            const infinity = o => o.Infinity;
+            Uint8Array.prototype.Infinity = 1;
+            infinity(Object.create(Uint8Array.prototype));
+        "#}),
+        TestAction::assert_eq("infinity(Object.create(Uint8Array.prototype))", 1),
+        TestAction::assert_eq("infinity(new Uint8Array(1))", JsValue::undefined()),
+    ]);
+}
+
+#[test]
+fn array_length_is_set_by_the_array() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            const setLength = (array, length) => { array.length = length; };
+
+            const arrays = [[1, 2], [3, 4], [5, 6]];
+            for (const array of arrays) {
+                array.length = 0;
+            }
+
+            const again = [];
+            for (let i = 0; i < 3; i++) {
+                again.push(1, 2, 3);
+                setLength(again, 1);
+            }
+
+            const text = [1, 2, 3];
+            setLength(text, "2");
+
+            const frozen = Object.freeze([1, 2]);
+            setLength(frozen, 0);
+        "#}),
+        TestAction::assert_eq(
+            "arrays.map(array => Object.keys(array).length).join()",
+            js_string!("0,0,0"),
+        ),
+        TestAction::assert_eq("again.join()", js_string!("1")),
+        TestAction::assert("!(1 in again)"),
+        TestAction::assert("text.length === 2"),
+        TestAction::assert_eq("text.join()", js_string!("1,2")),
+        TestAction::assert_eq("frozen.join()", js_string!("1,2")),
+        TestAction::assert_native_error(
+            "setLength([1], -1)",
+            crate::JsNativeErrorKind::Range,
+            "bad length for array",
+        ),
+        TestAction::assert_native_error(
+            "setLength([1], 1.5)",
+            crate::JsNativeErrorKind::Range,
+            "bad length for array",
+        ),
+    ]);
+}
+
+#[test]
+fn no_place_is_cached_for_an_object_with_methods_of_its_own() -> JsResult<()> {
+    let context = &mut Context::default();
+
+    let get = context.eval(Source::from_bytes("(function (o) { return o.name; })"))?;
+    let (get, get_code) = get_codeblock(&get).unwrap();
+    let set = context.eval(Source::from_bytes("(function (o) { o.length = 1; })"))?;
+    let (set, set_code) = get_codeblock(&set).unwrap();
+
+    let proxy = context.eval(Source::from_bytes("new Proxy({ name: 1 }, {})"))?;
+    let array = context.eval(Source::from_bytes("[1, 2]"))?;
+
+    get.call(&JsValue::undefined(), &[proxy], context)?;
+    assert_eq!(get_code.ic[0].entries.borrow().len(), 0);
+
+    set.call(&JsValue::undefined(), &[array], context)?;
+    assert_eq!(set_code.ic[0].entries.borrow().len(), 0);
+
+    Ok(())
 }

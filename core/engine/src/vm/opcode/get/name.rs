@@ -56,11 +56,12 @@ impl GetNameGlobal {
 
         if binding_locator.is_global() {
             let object = context.global_object();
+            let is_ordinary = object.vtable().ordinary_named_get;
 
             let ic = &context.vm.frame().code_block().ic[usize::from(ic_index)];
 
             let object_borrowed = object.borrow();
-            if let Some((shape, slot)) = ic.get(object_borrowed.shape()) {
+            if is_ordinary && let Some((shape, slot)) = ic.get(object_borrowed.shape()) {
                 let mut result = if slot.attributes.contains(SlotAttributes::PROTOTYPE) {
                     let prototype = shape.prototype().expect("prototype should have value");
                     let prototype = prototype.borrow();
@@ -95,7 +96,7 @@ impl GetNameGlobal {
 
             // Cache the property.
             let slot = *context.slot();
-            if slot.is_cacheable() {
+            if is_ordinary && slot.is_cacheable() {
                 let ic = &context.vm.frame().code_block.ic[usize::from(ic_index)];
                 let object_borrowed = object.borrow();
                 let shape = object_borrowed.shape();

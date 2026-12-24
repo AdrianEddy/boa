@@ -36,10 +36,11 @@ fn get_by_name<const LENGTH: bool>(
     //    To prevent the creation of a temporary JsObject, we directly retrieve the prototype that
     //    `to_object()` would produce, such as `Number.prototype`, `String.prototype`, etc.
     let object = object.base_class(context)?;
+    let is_ordinary = object.vtable().ordinary_named_get;
 
     let ic = &context.vm.frame().code_block().ic[usize::from(index)];
     let object_borrowed = object.borrow();
-    if let Some((shape, slot)) = ic.get(object_borrowed.shape()) {
+    if is_ordinary && let Some((shape, slot)) = ic.get(object_borrowed.shape()) {
         let mut result = if slot.attributes.contains(SlotAttributes::PROTOTYPE) {
             let prototype = shape.prototype().expect("prototype should have value");
             let prototype = prototype.borrow();
@@ -69,7 +70,7 @@ fn get_by_name<const LENGTH: bool>(
 
     // Cache the property.
     let slot = *context.slot();
-    if slot.is_cacheable() {
+    if is_ordinary && slot.is_cacheable() {
         let ic = &context.vm.frame().code_block.ic[usize::from(index)];
         let object_borrowed = object.borrow();
         let shape = object_borrowed.shape();
