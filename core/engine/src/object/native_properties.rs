@@ -93,7 +93,8 @@ pub trait NativeProperties: NativeObject + Sized {
     /// property's number in all other methods.
     ///
     /// They must be the same for all objects of one [`NativeObjectTemplate`] and never change, because the engine remembers
-    /// a property's number where a script reads it. No name may be there twice, and none may be an array index (`"0"`).
+    /// a property's number where a script reads it. No name may be there twice, and none may be an array index (`"0"`). Nor may
+    /// a host give an object an ordinary property of such a name with [`JsObject::insert_property`]; a script can't.
     fn names(&self) -> &[JsString];
 
     /// `[[Get]]`: the value of a native property.
@@ -353,12 +354,19 @@ fn native_set<T: NativeProperties>(
     }
     if !T::TAKES_NEW_NAMES
         && matches!(key, PropertyKey::String(_))
-        && receiver
-            .as_object()
-            .is_some_and(|receiver| JsObject::equals(obj, &receiver))
         && ordinary_get_own_property(obj, &key, context)?.is_none()
     {
-        return Ok(false);
+        if receiver
+            .as_object()
+            .is_some_and(|receiver| JsObject::equals(obj, &receiver))
+        {
+            return Ok(false);
+        }
+        // Another receiver can get the name, or call a setter that this object inherits. The cache would remember that for
+        // the shape of this object, whose own write is refused. Said last, as the search changes the slot.
+        let succeeded = ordinary_set(obj, key, value, receiver, context)?;
+        context.slot().attributes |= SlotAttributes::NOT_CACHEABLE;
+        return Ok(succeeded);
     }
     ordinary_set(obj, key, value, receiver, context)
 }
@@ -382,6 +390,7 @@ fn native_get_own_property<T: NativeProperties>(
     let Some(index) = index_of::<T>(obj, key) else {
         return ordinary_get_own_property(obj, key, context);
     };
+    // A look for a name in the global object remembers what it finds here, and knows no native property.
     context.slot().attributes |= SlotAttributes::NOT_CACHEABLE;
     let object = typed::<T>(obj);
     let value = T::get(object, index, context)?;

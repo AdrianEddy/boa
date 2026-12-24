@@ -663,6 +663,13 @@ fn a_type_decides_whether_it_takes_new_names() {
             "const c = Object.create(a); c.more = 1; return [c.more, a.more === undefined]",
             "[1,true]",
         ),
+        // The setter that it finds isn't remembered for the object that refuses the name.
+        (
+            "'use strict'; let n = 0; Object.defineProperty(proto, 'more', { set(v) { n += v } });
+            const heir = { __proto__: a, write(v) { super.more = v } }; heir.write(1);
+            try { heir.write.call(a, 2) } catch (e) { return [n, e.name] }",
+            r#"[1,"TypeError"]"#,
+        ),
     ]);
 }
 
