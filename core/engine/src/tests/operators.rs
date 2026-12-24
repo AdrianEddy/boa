@@ -1,5 +1,6 @@
 use crate::{
-    JsNativeErrorKind, JsString, JsValue, NativeFunction, TestAction, js_string, run_test_actions,
+    Context, JsNativeErrorKind, JsString, JsValue, NativeFunction, TestAction, js_string,
+    run_test_actions,
 };
 use boa_macros::js_str;
 use indoc::indoc;
@@ -1066,18 +1067,21 @@ fn skipped_logical_assignment_in_another_assignment() {
     ]);
 }
 
+/// `waiting()` tells a script how many assignments in its function wait for their value.
+fn register_waiting(context: &mut Context) {
+    let waiting = NativeFunction::from_fn_ptr(|_, _, context| {
+        Ok(context.vm.frame().binding_stack.len().into())
+    });
+    context
+        .register_global_callable(js_string!("waiting"), 0, waiting)
+        .expect("the global object is extensible");
+}
+
 /// The names that wait for their assignment are gone when it is skipped, however often.
 #[test]
 fn skipped_logical_assignments_leave_no_locator() {
     run_test_actions([
-        TestAction::inspect_context(|context| {
-            let waiting = NativeFunction::from_fn_ptr(|_, _, context| {
-                Ok(context.vm.frame().binding_stack.len().into())
-            });
-            context
-                .register_global_callable(js_string!("waiting"), 0, waiting)
-                .expect("the global object is extensible");
-        }),
+        TestAction::inspect_context(register_waiting),
         TestAction::run(indoc! {r#"
             var n = 1, z = 0;
             function skip(times) {
@@ -1093,5 +1097,117 @@ fn skipped_logical_assignments_leave_no_locator() {
         TestAction::assert_eq("n + z", 1),
         // The one of the assignment around it still waits.
         TestAction::assert_eq("n = (n ??= 2, waiting()); n", 1),
+    ]);
+}
+
+/// The names that wait for their assignment are gone when an exception leaves it.
+#[test]
+fn assignments_that_throw_leave_no_locator() {
+    run_test_actions([
+        TestAction::inspect_context(register_waiting),
+        TestAction::run(indoc! {r#"
+            var n = 1, m = 2;
+            const fail = () => { throw 1; };
+            const failing = { valueOf: fail };
+            let closed = 0;
+            function* values() { try { yield 1; yield; } finally { closed += 1; } }
+
+            const forms = [
+                "n = fail()",
+                "n = null.x",
+                "n += fail()",
+                "n = m = fail()",
+                "m = failing; m++",
+                "n &&= fail()",
+                "[n = fail()] = []",
+                // The handler of the pattern closes the iterator and throws on.
+                "n = ([m, m = fail()] = values())",
+            ].map(form => new Function("fail", "failing", "values",
+                `for (let i = 0; i < 10; i++) {
+                    try { ${form}; } catch {}
+                }
+                n = 5; m = 6;
+                return [waiting(), n, m].join();`));
+        "#}),
+        TestAction::assert_eq(
+            "forms.map(form => form(fail, failing, values)).join(' ')",
+            js_str!("0,5,6 0,5,6 0,5,6 0,5,6 0,5,6 0,5,6 0,5,6 0,5,6"),
+        ),
+        TestAction::assert_eq("closed", 10),
+    ]);
+}
+
+/// The assignments of a caller wait for the function that they called, whatever it catches.
+#[test]
+fn a_caught_exception_leaves_the_assignments_of_the_callers() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            var n = 1, m = 2, o = 3;
+            const fail = () => { throw 1; };
+            const catching = () => { try { m = fail(); } catch { return 7; } };
+            function* yielding() { try { m = fail(); } catch { yield 8; } }
+
+            n = catching() + (o ??= 9);
+            const first = [n, m, o].join();
+            [n = catching()] = yielding();
+            const second = [n, m, o].join();
+        "#}),
+        TestAction::assert_eq("first", js_str!("10,2,3")),
+        TestAction::assert_eq("second", js_str!("8,2,3")),
+    ]);
+}
+
+/// A generator and an async function keep the assignments that wait where they stop. They can go on with an exception, or with
+/// the generator's `return()`.
+#[test]
+fn assignments_that_wait_in_a_generator_or_an_async_function() {
+    run_test_actions([
+        TestAction::inspect_context(register_waiting),
+        TestAction::run(indoc! {r#"
+            var n = 1, m = 2;
+            function* values() { yield 1; yield; }
+            const forms = [
+                "n = STOP",
+                "n += STOP",
+                "n = m = STOP",
+                "n &&= STOP",
+                "n = (m ??= 3) + STOP",
+                "[n = STOP] = []",
+                "n = ([m, m = STOP] = values())",
+            ];
+            const functionOf = (kind, stop) => form => new Function("values", "fail", "take", `return ${kind} () {
+                for (let i = 0; i < 10; i++) {
+                    try { ${form.replace("STOP", stop)}; } catch {}
+                }
+                for (let i = 0; i < 10; i++) {
+                    try { ${form.replace("STOP", stop)}; } catch {} finally { continue; }
+                }
+                n = 5; m = 6;
+                return [waiting(), n, m].join();
+            }`)(values, () => Promise.reject(1), () => new Promise(done => done(1)));
+
+            const generated = ["(yield)", "(yield* values())"].flatMap(stop => forms.map(functionOf("function*", stop))).map(f => {
+                const generator = f();
+                generator.next();
+                for (let i = 0; i < 10; i++) generator.throw(1);
+                for (let i = 0; i < 9; i++) generator.return(1);
+                return generator.return(1).value;
+            });
+
+            const awaited = [];
+            ["(await fail())", "(await take())"].flatMap(stop => forms.map(functionOf("async function", stop)))
+                .reduce((before, f) => before.then(f).then(value => awaited.push(value)), Promise.resolve());
+        "#}),
+        TestAction::inspect_context(|context| context.run_jobs().unwrap()),
+        TestAction::assert_eq("generated.length", 14),
+        TestAction::assert_eq(
+            "generated.filter(result => result !== '0,5,6').join(' ')",
+            js_str!(""),
+        ),
+        TestAction::assert_eq("awaited.length", 14),
+        TestAction::assert_eq(
+            "awaited.filter(result => result !== '0,5,6').join(' ')",
+            js_str!(""),
+        ),
     ]);
 }

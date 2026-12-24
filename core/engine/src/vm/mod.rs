@@ -668,8 +668,10 @@ impl Vm {
         frame.iterators.truncate(iterator_count);
 
         // A handler begins between two statements or closes what an expression left open and throws on: the operands that lie
-        // above the frame's registers are those of the code that is left.
+        // above the frame's registers are those of the code that is left, and so are the targets of assignments that wait for
+        // their value.
         let operands = frame.rp as usize + frame.code_block().register_count as usize;
+        frame.binding_stack.clear();
 
         // Go to handler location.
         frame.pc = u32::from(catch_address);
