@@ -1104,6 +1104,9 @@ generate_opcodes! {
     ///   - Input: src
     SetNameByLocator { src: RegisterOperand },
 
+    /// Removes the top of the `bindings_stack`, a binding that gets no value.
+    PopLocator,
+
     /// Deletes a property of the global object.
     ///
     /// - Operands:
@@ -2263,8 +2266,6 @@ generate_opcodes! {
     Reserved58 => Reserved,
     /// Reserved [`Opcode`].
     Reserved59 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved60 => Reserved,
     /// Declare `var` type variable during eval declaration instantiation.
     ///
     /// - Operands:

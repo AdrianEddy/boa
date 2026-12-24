@@ -1,4 +1,6 @@
-use crate::{JsNativeErrorKind, JsString, JsValue, TestAction, run_test_actions};
+use crate::{
+    JsNativeErrorKind, JsString, JsValue, NativeFunction, TestAction, js_string, run_test_actions,
+};
 use boa_macros::js_str;
 use indoc::indoc;
 
@@ -995,5 +997,101 @@ fn instanceof_custom_has_instance() {
             };
             !({} instanceof Falsy)
         "#}),
+    ]);
+}
+
+/// A logical assignment that is skipped leaves the assignment around it its own target.
+#[test]
+fn skipped_logical_assignment_in_another_assignment() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            // For each operator: a value that skips the assignment, and one that doesn't.
+            const operators = { "??=": [7, null], "||=": [7, 0], "&&=": [0, 7] };
+
+            // Where the name `n` of the assignment and the name `out` around it live.
+            const places = {
+                global: body => (0, eval)(`n = init; out = "old"; ${body}; [out, n]`),
+                object: body => new Function("scope", "init",
+                    `with (scope) { n = init; out = "old"; ${body}; return [out, n]; }`)({ n: 0, out: 0 }, init),
+                captured: body => new Function("init",
+                    `let n = init, out = "old"; (() => { ${body}; })(); return [out, n];`)(init),
+                local: body => new Function("init",
+                    `let n = init, out = "old"; ${body}; return [out, n];`)(init),
+                variable: body => new Function("init",
+                    `var n = init, out = "old"; (() => n + out)(); ${body}; return [out, n];`)(init),
+                generator: body => new Function("init",
+                    `let n = init, out = "old"; const g = (function* () { ${body}; })(); g.next(); g.next(); return [out, n];`)(init),
+            };
+
+            // What stands around it, and what `out` is then, from the value of the assignment.
+            const same = value => value;
+            const around = {
+                "out = (N)": same,
+                "out = same(N)": same,
+                "out += (N)": value => "old" + value,
+                "out = 1 + (N)": value => 1 + value,
+                "out = [N][0]": same,
+                "[out] = [N]": same,
+                "[out = (N)] = []": same,
+                "({ a: out } = { a: N })": same,
+                "({ a: out = (N) } = {})": same,
+                "out = (out &&= (N))": same,
+                "out = ((N), (N))": same,
+                "for (out of [N]) ;": same,
+            };
+            const inGenerator = { "out = [yield, N][1]": same, "out = (yield (N), N)": same };
+
+            var n, out, init;
+            const wrong = [];
+            let count = 0;
+            for (const [operator, [skipping, taking]] of Object.entries(operators)) {
+                for (const [place, run] of Object.entries(places)) {
+                    const forms = place === "generator" ? { ...around, ...inGenerator } : around;
+                    for (const [form, value] of Object.entries(forms)) {
+                        for (init of [skipping, taking]) {
+                            count += 1;
+                            const after = init === skipping ? skipping : 9;
+                            const wanted = [value(after), after].join();
+                            const got = run(form.replaceAll("N", `n ${operator} 9`)).join();
+                            if (got !== wanted) {
+                                wrong.push(`${place}: ${form}, ${operator} on ${init}: ${got}, not ${wanted}`);
+                            }
+                        }
+                    }
+                }
+            }
+        "#}),
+        TestAction::assert_eq("wrong.join('; ')", js_str!("")),
+        TestAction::assert_eq("count", 3 * 2 * (6 * 12 + 2)),
+    ]);
+}
+
+/// The names that wait for their assignment are gone when it is skipped, however often.
+#[test]
+fn skipped_logical_assignments_leave_no_locator() {
+    run_test_actions([
+        TestAction::inspect_context(|context| {
+            let waiting = NativeFunction::from_fn_ptr(|_, _, context| {
+                Ok(context.vm.frame().binding_stack.len().into())
+            });
+            context
+                .register_global_callable(js_string!("waiting"), 0, waiting)
+                .expect("the global object is extensible");
+        }),
+        TestAction::run(indoc! {r#"
+            var n = 1, z = 0;
+            function skip(times) {
+                for (let i = 0; i < times; i++) {
+                    n ??= 2;
+                    n ||= 2;
+                    z &&= 2;
+                }
+                return waiting();
+            }
+        "#}),
+        TestAction::assert_eq("skip(10_000)", 0),
+        TestAction::assert_eq("n + z", 1),
+        // The one of the assignment around it still waits.
+        TestAction::assert_eq("n = (n ??= 2, waiting()); n", 1),
     ]);
 }
