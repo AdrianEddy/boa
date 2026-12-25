@@ -4,27 +4,65 @@ use crate::{
 };
 use boa_ast::{
     Expression,
-    expression::operator::{
-        Binary, BinaryInPrivate,
-        binary::{ArithmeticOp, BinaryOp, BitwiseOp, LogicalOp, RelationalOp},
+    expression::{
+        Identifier,
+        operator::{
+            Binary, BinaryInPrivate,
+            binary::{ArithmeticOp, BinaryOp, BitwiseOp, LogicalOp, RelationalOp},
+        },
     },
+    function::{FormalParameterList, FunctionBody},
+    visitor::{VisitWith, Visitor},
 };
+use boa_interner::Sym;
+use std::ops::ControlFlow;
+
+/// Looks for an assignment to a name in an expression, but not in the functions there: a variable that one of
+/// them assigns to isn't local.
+struct AssignmentTo(Sym);
+
+impl<'ast> Visitor<'ast> for AssignmentTo {
+    type BreakTy = ();
+
+    // A name that is an expression of its own is only read.
+    fn visit_expression(&mut self, node: &'ast Expression) -> ControlFlow<()> {
+        if matches!(node, Expression::Identifier(_)) {
+            return ControlFlow::Continue(());
+        }
+        node.visit_with(self)
+    }
+
+    fn visit_identifier(&mut self, node: &'ast Identifier) -> ControlFlow<()> {
+        if node.sym() == self.0 {
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn visit_formal_parameter_list(&mut self, _: &'ast FormalParameterList) -> ControlFlow<()> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_function_body(&mut self, _: &'ast FunctionBody) -> ControlFlow<()> {
+        ControlFlow::Continue(())
+    }
+}
 
 impl ByteCompiler<'_> {
     pub(crate) fn compile_binary(&mut self, binary: &Binary, dst: &Register) {
         match binary.op() {
             BinaryOp::Arithmetic(op) => {
-                self.compile_expr_operand(binary.lhs(), |self_, lhs| {
+                self.compile_left_operand(binary, |self_, lhs| {
                     self_.compile_binary_arithmetic(op, binary.rhs(), dst, lhs);
                 });
             }
             BinaryOp::Bitwise(op) => {
-                self.compile_expr_operand(binary.lhs(), |self_, lhs| {
+                self.compile_left_operand(binary, |self_, lhs| {
                     self_.compile_binary_bitwise(op, binary.rhs(), dst, lhs);
                 });
             }
             BinaryOp::Relational(op) => {
-                self.compile_expr_operand(binary.lhs(), |self_, lhs| {
+                self.compile_left_operand(binary, |self_, lhs| {
                     self_.compile_binary_relational(op, binary.rhs(), dst, lhs);
                 });
             }
@@ -50,6 +88,29 @@ impl ByteCompiler<'_> {
                 self.compile_expr_operand(binary.lhs(), |_, _| {});
                 self.compile_expr(binary.rhs(), dst);
             }
+        }
+    }
+
+    /// Compile the left operand of a binary operator, and what follows with `inner_fn` while its value is needed.
+    ///
+    /// The left operand has its value before the right one is evaluated, so the register of a local variable
+    /// can't stand for it where the right one assigns to the variable: `x + x++`.
+    pub(crate) fn compile_left_operand(
+        &mut self,
+        binary: &Binary,
+        inner_fn: impl FnOnce(&mut Self, RegisterOperand),
+    ) {
+        if let Expression::Identifier(name) = binary.lhs()
+            && AssignmentTo(name.sym())
+                .visit_expression(binary.rhs())
+                .is_break()
+        {
+            let value = self.register_allocator.alloc();
+            self.compile_expr(binary.lhs(), &value);
+            inner_fn(self, value.variable());
+            self.register_allocator.dealloc(value);
+        } else {
+            self.compile_expr_operand(binary.lhs(), inner_fn);
         }
     }
 

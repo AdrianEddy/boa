@@ -1294,3 +1294,121 @@ fn integer_and_float_operands_agree() {
         TestAction::assert_eq("-~2147483647", 2_147_483_648_i64),
     ]);
 }
+
+/// The left operand of an operator has the value that a variable had before the right one assigned to it.
+#[test]
+fn left_operand_is_read_before_the_right_one() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            const operators = ["+", "-", "*", "/", "%", "**", "&", "|", "^", "<<", ">>", ">>>", "==", "!=", "===", "!==", "<", "<=", ">", ">=", "in", "instanceof"];
+            const assignments = [
+                "x++", "++x", "x--", "--x", "x = 5", "x += 3", "x **= 2", "x &&= 7", "x ||= 7", "x ??= 7", "(x = 4)", "-x--", "+(x = '3')",
+                "(0, x = 7)", "x && (x = 9)", "x ? x++ : 0", "id(x++)", "id(...[x++])", "new Number(x++)", "tag`${x = 2}`", "`${x++}`",
+                "o[x = 1]", "o?.[x = 1]", "o[1] = x++", "o[x = 1] = 3", "o[x = 1]++", "{ k: x++ }.k", "{ [x++]: 8 }[6]", "[x++, 1]", "[x] = [7]",
+                "[x = 8] = []", "[...x] = [7]", "{ x } = { x: 7 }", "{ k: x } = { k: 7 }", "{ x = 3 } = {}", "{ ...x } = { 6: 1 }", "{ [x = 'k']: x } = { k: 3 }",
+                "(class { static [x = 'k'] = 4 }).k", "(0, class extends (x = Object) {})", "x = { 6: 1 }", "x = [1, 2]", "x = class { static [Symbol.hasInstance]() { return true } }",
+                "delete o[x = 1]", "typeof (x = 1)", "(() => x)(x = 5)", "x + x++", "x++ + x++", "(yield x++)", "y = x++", "(x => x)(x = 3)", "(function (x) { return x++ })(1)",
+            ];
+            const id = value => value, tag = (texts, value) => value;
+
+            const show = value => typeof value + (typeof value === "function" ? "" : JSON.stringify(value) ?? String(value));
+            const run = body => {
+                try {
+                    const o = [10, 20, 30];
+                    const running = new Function("id", "tag", "o", `return (function* () { let x = 6, y = 0; ${body} })()`)(id, tag, o);
+                    let step = running.next();
+                    while (!step.done) step = running.next(step.value);
+                    return step.value.map(show).join();
+                } catch (e) {
+                    return e.name;
+                }
+            };
+
+            const wrong = [];
+            let count = 0;
+            for (const operator of operators) {
+                for (const assignment of assignments) {
+                    const form = `x ${operator} (${assignment})`;
+                    // The same with a variable for each operand.
+                    const apart = `const left = x, right = (${assignment}), value = left ${operator} right;`;
+                    for (const [got, wanted] of [
+                        [`return [${form}, x, y];`, `${apart} return [value, x, y];`],
+                        [`return [${form} ? 1 : 2, x, y];`, `${apart} return [value ? 1 : 2, x, y];`],
+                    ].map(bodies => bodies.map(run))) {
+                        count += 1;
+                        if (got !== wanted) wrong.push(`${form}: ${got}, not ${wanted}`);
+                    }
+                }
+            }
+        "#}),
+        TestAction::assert_eq("wrong.join('; ')", js_str!("")),
+        TestAction::assert_eq("count", 22 * 51 * 2),
+    ]);
+}
+
+/// Whatever else reads a variable before a later part of the expression or the statement assigns to it.
+#[test]
+fn a_variable_is_read_where_it_stands() {
+    run_test_actions([
+        TestAction::run(indoc! {r##"
+            const wrong = [];
+            const value = (body, wanted) => {
+                const got = String(new Function(body)());
+                if (got !== wanted) wrong.push(`${body}: ${got}, not ${wanted}`);
+            };
+            value("let x = 1; return [x, x++, x, ++x, x = 9, x].join()", "1,1,2,3,9,9");
+            value("let x = 1; return [...[x], ...[x++], x].join()", "1,1,2");
+            value("let x = 1; const f = (...values) => values.join(); return f(x, x++, x) + ' ' + f(x, ...[x = 7], x)", "1,1,2 2,7,7");
+            value("let x = 1; class C { constructor(...values) { this.values = values.join() } } return new C(x, x++, x).values", "1,1,2");
+            value("let x = 1; class C { constructor(...values) { this.values = values.join() } } class D extends C { constructor(x) { super(x, x++, x) } } return new D(4).values", "4,4,5");
+            value("let x = 1; return `${x}${x++}${x}${x = 9}${x}`", "11299");
+            value("let x = 1; const tag = (texts, ...values) => values.join(); return tag`${x}${x++}${x}`", "1,1,2");
+            value("let x = 1; return Object.entries({ a: x, b: x++, [x]: x = 7, c: x }).join(' ')", "2,7 a,1 b,1 c,7");
+            value("let x = 0; const a = [10, 20, 30]; return a[x] + a[++x] + a[x]", "50");
+            value("let x = 1; return x + new (class { [x = 5]() {} })()[5].length", "1");
+            value("let x = [1, 2], y = x; return x[(x = [3, 4], 1)] + ' ' + x + ' ' + y", "2 3,4 1,2");
+            value("let x = 0; const a = [10, 20, 30]; a[x] = x = 2; a[x] += x++; return a.join() + ' ' + x", "2,20,32 3");
+            value("let x = 0; const a = [1, 2, 3]; a[x++] = a[x]; a[x] = x++ + x; return a.join()", "2,3,3");
+            value("let x = { k: 1 }; const y = x; x.k = x = { k: 5 }; return [x.k, y.k === x].join()", "5,true");
+            value("let x = { k: 1 }; const y = x; x.k += (x = { k: 5 }).k; return [x.k, y.k].join()", "5,6");
+            value("let x = { f(value) { return this === y && value === x } }; const y = x; return x.f(x = 3)", "true");
+            value("let x = { f(value) { return this === y && value === x } }; const y = x; return x['f'](x = 3) + ' ' + y?.f(x = 4)", "true true");
+            value("let x = value => value + 1; return x(x = 5) + ' ' + x", "6 5");
+            value("let x = class { constructor(value) { this.value = value } }; return new x(x = 5).value + ' ' + x", "5 5");
+            value("let x = 5; x += x++; return x", "10");
+            value("let x = 5; x = x++ + x; return x", "11");
+            value("let x = 5; x -= x = 2; return x", "3");
+            value("let x = 5; const y = x += x++ + ++x; return [x, y].join()", "17,17");
+            value("let x = 1, y = 2; [x, y] = [y, x]; [x, y] = [y + x, x++ + y]; return [x, y].join()", "3,3");
+            value("let x = 1, y = 2; ({ x, y } = { x: y, y: x }); return [x, y].join()", "2,1");
+            value("let x = 1; const { a, b = x++, c = x } = { a: x }; return [a, b, c, x].join()", "1,1,2,2");
+            value("let x = 1; try { return x } finally { x = 5 }", "1");
+            value("let x = 1; try { return x + (x = 4) } finally { x = 5 }", "5");
+            value("let x = 1; const y = () => 2; for (const z of [0]) { try { return x } finally { x = y() } }", "1");
+            value("let x = 1; switch (x) { case x = 2: return 'two'; case x = 1: return 'one ' + x }", "one 1");
+            value("let x = 1; const y = x ? x + (x = 5) : x; return [x, y].join()", "5,6");
+            value("let x = 1; const y = x && x + (x = 5); return [x, y].join()", "5,6");
+            value("let x = 0, y = 0; for (; x < x++ + 1 && y < 5; y++); return [x, y].join()", "6,5");
+            value("let x = 0, y = 0; while (x <= (x += 1) - 1 && y < 5) y++; return [x, y].join()", "6,5");
+            value("let x = 0; do x += 2; while (x > (x -= 1) && x < 5); return x", "5");
+            value("let x = [1, 2, 3], y = ''; for (const z of x) { x = [9]; y += z } return y", "123");
+            value("let x = { a: 1, b: 2 }, y = ''; for (const z in x) { x = {}; y += z } return y", "ab");
+            value("let x = 1; const y = (x, x = x + 1, x) + x; return y", "4");
+            value("let x = 'a'; return x + (x = 'b') + x + (x += 'c') + x", "abbbcbc");
+            value("let x = 1, y = 2; return x + (y + (x = 5) + (y = 7) * x) + y", "50");
+            value("let x = 1n; return String(x - (x += 3n)) + (x < (x = 5n))", "-3true");
+            value("var x = 1; return x + x++ + x", "4");
+            value("const x = 1; try { return x + (x = 2) } catch (e) { return e.name + x }", "TypeError1");
+            value("let x = 1; return ((x, y) => x + x++ + y + y--)(x, x++) + ' ' + x", "4 2");
+            value("let x = 2; return ((y = x + (x = 5)) => y)() + ' ' + x", "7 5");
+            value("let x = 2; return ((y, z = y + (y = 5)) => [y, z].join())(1)", "5,6");
+            value("let x = 1; const f = () => x; return x + (x = 5) + f()", "11");
+            value("let x = 1; eval('0'); return x + (x = 5)", "6");
+            value("let x = 1; with ({ x: 3 }) return x + (x = 5)", "8");
+            value("return (function (x) { return x + (arguments[0] = 5) + x })(1)", "11");
+            value("return (function (x) { return x + (x = 5) + arguments[0] })(1)", "11");
+            value("const f = function* () { let x = 1; const y = x + (yield x++) + x; return y }(); f.next(); return f.next(7).value", "10");
+        "##}),
+        TestAction::assert_eq("wrong.join('; ')", js_str!("")),
+    ]);
+}
