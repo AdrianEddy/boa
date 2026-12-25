@@ -1211,3 +1211,85 @@ fn assignments_that_wait_in_a_generator_or_an_async_function() {
         ),
     ]);
 }
+
+/// Each operator gives the same number for integers as for floats, and where the optimizer folds it.
+#[test]
+fn integer_and_float_operands_agree() {
+    const BINARY: &[&str] = &["+", "-", "*", "%", "&", "|", "^", "<<", ">>", ">>>"];
+    const NUMBERS: &[&str] = &[
+        "0",
+        "1",
+        "-1",
+        "2",
+        "-2",
+        "3",
+        "-5",
+        "31",
+        "33",
+        "2147483647",
+        "-2147483647",
+        "~2147483647",
+    ];
+
+    // A script is optimized, and the body of a `new Function` isn't.
+    let mut folded = Vec::new();
+    for x in NUMBERS {
+        folded.extend(["-", "+", "~"].map(|operator| format!("{operator} {x}")));
+        for y in NUMBERS {
+            folded.extend(BINARY.iter().map(|operator| format!("{x} {operator} {y}")));
+        }
+    }
+    let folded = folded
+        .iter()
+        .map(|expression| format!("['{expression}', {expression}]"))
+        .collect::<Vec<_>>()
+        .join(",");
+
+    run_test_actions([
+        TestAction::run(format!(
+            "const operators = {BINARY:?}, texts = {NUMBERS:?}, folded = new Map([{folded}]);"
+        )),
+        TestAction::run(indoc! {r#"
+            const numbers = texts.map(text => new Function(`return ${text} | 0`)());
+            const asFloat = x => x + 0.5 - 0.5;
+
+            const wrong = [];
+            const compare = (what, got, wanted) => {
+                if (!Object.is(got, wanted)) {
+                    wrong.push(`${what} is ${Object.is(got, -0) ? "-0" : got}`);
+                }
+            };
+
+            for (const operator of operators) {
+                const binary = new Function("x", "y", `return x ${operator} y`);
+                const compound = new Function("x", "y", `x ${operator}= y; return x`);
+                numbers.forEach((x, i) => numbers.forEach((y, j) => {
+                    const wanted = binary(asFloat(x), asFloat(y));
+                    const text = `${texts[i]} ${operator} ${texts[j]}`;
+                    compare(`${text}, folded,`, folded.get(text), wanted);
+                    compare(text, binary(x, y), wanted);
+                    compare(`${text}, compound,`, compound(x, y), wanted);
+                    compare(`${text}, the second a float,`, binary(x, asFloat(y)), wanted);
+                }));
+            }
+
+            for (const operator of ["-", "+", "~", "++", "--"]) {
+                const unary = new Function("x", `return ${operator}x`);
+                numbers.forEach((x, i) => {
+                    const wanted = unary(asFloat(x));
+                    const text = `${operator} ${texts[i]}`;
+                    compare(text, unary(x), wanted);
+                    if (operator.length === 1) compare(`${text}, folded,`, folded.get(text), wanted);
+                });
+            }
+        "#}),
+        TestAction::assert_eq("wrong.join('; ')", js_str!("")),
+        TestAction::assert_eq(
+            "folded.size",
+            NUMBERS.len() * (3 + NUMBERS.len() * BINARY.len()),
+        ),
+        TestAction::assert("Object.is(numbers[11] % -1, -0)"),
+        TestAction::assert("Object.is(~2147483647 % -1, -0)"),
+        TestAction::assert_eq("-~2147483647", 2_147_483_648_i64),
+    ]);
+}
