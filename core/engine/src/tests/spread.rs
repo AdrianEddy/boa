@@ -55,6 +55,45 @@ fn object_rest_excludes_nested_pattern_keys() {
     ]);
 }
 
+/// The rest leaves out every key of the pattern, wherever it goes itself, and each is read once.
+#[test]
+fn object_rest_into_a_name_or_a_property() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            const targets = {
+                "rest": () => rest,
+                "o.rest": o => o.rest,
+                "o['re' + 'st']": o => o.rest,
+                "o.list[0]": o => o.list[0],
+            };
+            const elements = [
+                "a", "a = 9", "a: b", "a: b = 9", "'a': b", "'a': b = 9", "['a']: b", "[key]: b",
+                "a: o.b", "a: o.b = 9", "['a']: o.b", "[key]: o.b = 9",
+                "a: { x }", "a: { x } = {}", "a: [x]", "a: [x] = []", "['a']: { x } = {}", "[key]: [x] = []", "a: { x, ...o.inner }",
+            ];
+            var a, b, x, key, rest;
+            const wrong = [];
+            let count = 0;
+            for (const [target, read] of Object.entries(targets)) {
+                for (const element of elements) {
+                    count += 1;
+                    let reads = 0, keys = 0;
+                    const value = Object.assign([1], { x: 2 });
+                    const source = { get a() { reads += 1; return value; }, c: 3 };
+                    const o = { list: [] };
+                    key = { toString() { keys += 1; return "a"; } };
+                    new Function("o", "source", `({ ${element}, ...${target} } = source)`)(o, source);
+                    const got = [Object.keys(read(o)), reads, keys].join();
+                    const wanted = ["c", 1, element.includes("[key]") ? 1 : 0].join();
+                    if (got !== wanted) wrong.push(`${element}, ...${target}: ${got}`);
+                }
+            }
+        "#}),
+        TestAction::assert_eq("wrong.join('; ')", js_str!("")),
+        TestAction::assert_eq("count", 4 * 19),
+    ]);
+}
+
 #[test]
 fn spread_with_arguments() {
     run_test_actions([
