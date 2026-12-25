@@ -201,3 +201,72 @@ fn class_boolean_literal_getter_setter_names() {
         TestAction::assert_eq("c.false", 84),
     ]);
 }
+
+/// The name of an element belongs to the code around the class, with everything that a function in it can reach.
+#[test]
+fn computed_name_of_a_class_element() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            const elements = [
+                "[KEY]() { return 7; }",
+                "get [KEY]() { return 7; }",
+                "set [KEY](value) { }",
+                "*[KEY]() { yield 7; }",
+                "async [KEY]() { return 7; }",
+                "async *[KEY]() { yield 7; }",
+                "[KEY] = 7;",
+            ];
+            const keys = [
+                "'a'",
+                "k",
+                "(() => k)()",
+                "(x => x)('a')",
+                "(function (x) { return x; })('a')",
+                "['a'].map(x => x)[0]",
+                "(x => { const y = x; return () => y; })('a')()",
+                "(class { static [(x => x)('b')]() { return 'a'; } }).b()",
+                "({ [(x => x)('b')]() { return 'a'; } }).b()",
+                "eval(\"'a'\")",
+                "eval('(x => x)(k)')",
+                "arguments[0]",
+                "this.k",
+                "super.k",
+                "(() => super.k && this.k)()",
+                "yield",
+                "l = 'a'",
+                "`${(x => x)(k)}`",
+            ];
+            class Base { get k() { return "a"; } }
+            const run = text => {
+                const Test = new Function("Base", `return class extends Base { *test() { const k = "a"; let l; ${text} } }`)(Base);
+                const running = new Test().test("a");
+                let step = running.next();
+                while (!step.done) step = running.next("a");
+                return step.value;
+            };
+
+            const wrong = [];
+            let count = 0;
+            for (const element of elements) {
+                for (const place of ["", "static "]) {
+                    for (const heritage of ["", "extends Base "]) {
+                        for (const key of keys) {
+                            const text = `class C ${heritage}{ ${place}${element.replace("KEY", key)} after() { return k; } }`;
+                            const of = place ? "C" : element.includes("=") ? "new C()" : "C.prototype";
+                            count += 1;
+                            let got;
+                            try {
+                                got = run(`${text} return [Object.hasOwn(${of}, "a"), new C().after(), k].join();`);
+                            } catch (e) {
+                                got = e.name;
+                            }
+                            if (got !== "true,a,a") wrong.push(`${text}: ${got}`);
+                        }
+                    }
+                }
+            }
+        "#}),
+        TestAction::assert_eq("wrong.join('; ')", js_str!("")),
+        TestAction::assert_eq("count", 7 * 2 * 2 * 18),
+    ]);
+}
