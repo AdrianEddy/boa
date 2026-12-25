@@ -379,3 +379,42 @@ fn function_constructor_early_errors_super() {
         ),
     ]);
 }
+
+/// The body of the function sees the global environment, not the `with` that it's made in.
+#[test]
+fn function_constructor_in_a_with_statement() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            var name = "global";
+            const bodies = {
+                "const f = () => name; return f()": "global",
+                "function f() { return name; } return f()": "global",
+                "let f = g; return f()": "argument",
+                "return g()": "argument",
+                "return (h => h())(g)": "argument",
+                "return g?.()": "argument",
+                "const f = function () { return this; }; return String(f() === globalThis)": "true",
+                "with ({ f() { return this.name; }, name: 'inner' }) { return f(); }": "inner",
+                "const f = () => name; with ({ name: 'inner' }) { return f(); }": "global",
+                "return eval('const f = () => name; f()')": "global",
+                "return new Function('const f = () => name; return f()')()": "global",
+                "return typeof hidden": "undefined",
+            };
+
+            const wrong = [];
+            const kinds = [
+                [Function, value => value],
+                [(function* () {}).constructor, value => value.next().value],
+            ];
+            with ({ name: "outer", hidden: 1 }) {
+                for (const [body, wanted] of Object.entries(bodies)) {
+                    for (const [constructor, result] of kinds) {
+                        const got = result(new constructor("g", body)(() => "argument"));
+                        if (got !== wanted) wrong.push(`${constructor.name}: ${body}: ${got}`);
+                    }
+                }
+            }
+        "#}),
+        TestAction::assert_eq("wrong.join('; ')", js_str!("")),
+    ]);
+}
