@@ -134,6 +134,84 @@ fn literals_that_are_no_patterns() {
     ]);
 }
 
+/// An object literal becomes a pattern with every kind of property name before every kind of target.
+#[test]
+fn object_pattern_takes_every_name_before_every_target() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            // The names of the property `a`, and of the property `0`.
+            const names = { a: ["a", "'a'", "['a']", "[key.a]"], 0: ["0", "'0'", "[0]", "[key[0]]", "0x0"] };
+            const key = { a: "a", 0: "0" };
+            // What a property has to hold so that 7 arrives.
+            const targets = {
+                "b": 7, "b = 9": 7, "o.b": 7, "o.b = 9": 7, "o['b']": 7,
+                "[b]": [7], "[b] = [9]": [7], "[o.b]": [7], "[, ...[b]]": [1, 7],
+                "(b)": 7, "((b)) = 9": 7, "(o.b)": 7, "[(b)]": [7], "{ x: (b) }": { x: 7 },
+                "{ b }": { b: 7 }, "{ b = 9 }": { b: 7 }, "{ x: b }": { x: 7 }, "{ 0: b = 9 } = {}": [7], "{ [key.a]: [b] = [9] }": { a: [7] },
+            };
+            const places = {
+                "assignment": pattern => `(${pattern} = source);`,
+                "for of": pattern => `for (${pattern} of [source]);`,
+                "elements": pattern => `[${pattern}] = [source];`,
+                "parameter": pattern => `((${pattern}) => { o.b = b })(source);`,
+            };
+            const wrong = [];
+            let count = 0;
+            for (const [property, spellings] of Object.entries(names))
+                for (const name of spellings)
+                    for (const [target, value] of Object.entries(targets))
+                        for (const [place, make] of Object.entries(places)) {
+                            // A parameter is no property and has no parentheses.
+                            if (place === "parameter" && /o|\(/.test(target)) continue;
+                            for (const strict of ["", "'use strict'; "]) {
+                                const code = `${strict}let b; ${make(`{ ${name}: ${target} }`)} return o.b ?? b`;
+                                const run = source => {
+                                    try { return new Function("o", "key", "source", code)({}, key, source) } catch (e) { return e.name }
+                                };
+                                count += 1;
+                                if (run({ [property]: value }) !== 7) wrong.push(`${code}: ${run({ [property]: value })}`);
+                                // A default fills in for a property that isn't there.
+                                if (target.includes("= [9]") && !target.startsWith("{") || target === "b = 9" || target === "o.b = 9") {
+                                    if (run({}) !== 9) wrong.push(`${code} without the property: ${run({})}`);
+                                }
+                            }
+                        }
+        "#}),
+        TestAction::assert_eq("wrong.join('; ')", js_str!("")),
+        TestAction::assert_eq("count", 2 * 9 * (3 * 19 + 10)),
+        // The rest goes into the same targets.
+        TestAction::assert_eq(
+            "(() => { let a, b, o = {}; ({ 0: a, ...(b) } = [1, 2]); [...(a)] = 'xy'; [...((o.c))] = 'z'; return JSON.stringify([a, b, o]) })()",
+            js_str!(r#"[["x","y"],{"1":2},{"c":["z"]}]"#),
+        ),
+        // A function without a name takes the target's.
+        TestAction::assert_eq(
+            "(() => { let b, c, d; ({ 0: b = () => {}, ['k']: c = function () {}, k: d = class {} } = {}); return [b.name, c.name, d.name].join() })()",
+            js_str!("b,c,d"),
+        ),
+        // But not from one in parentheses.
+        TestAction::assert_eq(
+            "(() => { let b, c; ({ 0: (b) = () => {} } = {}); [(c) = () => {}] = []; return JSON.stringify([b.name, c.name]) })()",
+            js_str!(r#"["",""]"#),
+        ),
+        // Strict code has no `eval` and no `arguments` for a target.
+        TestAction::assert_eq(
+            indoc! {r#"
+                const patterns = [
+                    "{ @ }", "{ a: @ }", "{ 0: @ }", "{ [key]: @ }", "{ a: @ = 1 }", "{ 0: @ = 1 }", "{ [key]: @ = 1 }", "{ @ = 1 }",
+                    "{ ...@ }", "{ a: { ...@ } }", "{ 0: { ...@ } }", "[@]", "[@ = 1]", "[...@]", "[...[@]]", "{ a: [@] }", "{ 0: [@] }", "{ 0: [...@] }",
+                ];
+                ["eval", "arguments"].flatMap(name => patterns.flatMap(element => {
+                    const pattern = `(${element.replace("@", name)} = []);`;
+                    const loads = strict => { try { new Function(strict + pattern); return true } catch (e) { return e.name } };
+                    return loads("") === true && loads("'use strict';") === "SyntaxError" ? [] : [pattern];
+                })).join("; ")
+            "#},
+            js_str!(""),
+        ),
+    ]);
+}
+
 #[test]
 fn spread_with_arguments() {
     run_test_actions([

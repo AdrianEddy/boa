@@ -88,6 +88,14 @@ impl Identifier {
     pub const fn sym_mut(&mut self) -> &mut Sym {
         &mut self.ident
     }
+
+    /// Returns `true` if a script can assign to this identifier. In strict code `eval`, `arguments` and the reserved words are
+    /// no targets.
+    pub(crate) fn is_assignment_target(self, strict: bool) -> bool {
+        !strict
+            || ![Sym::EVAL, Sym::ARGUMENTS].contains(&self.ident)
+                && !RESERVED_IDENTIFIERS_STRICT.contains(&self.ident)
+    }
 }
 
 impl Spanned for Identifier {

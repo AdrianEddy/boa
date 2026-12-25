@@ -17,7 +17,7 @@ mod op;
 use core::ops::ControlFlow;
 pub use op::*;
 
-use boa_interner::{Interner, Sym, ToInternedString};
+use boa_interner::{Interner, ToInternedString};
 
 use crate::{
     Span, Spanned,
@@ -157,15 +157,26 @@ impl AssignTarget {
     #[must_use]
     pub fn from_expression_simple(expression: &Expression, strict: bool) -> Option<Self> {
         match expression {
-            Expression::Identifier(id)
-                if strict && (id.sym() == Sym::EVAL || id.sym() == Sym::ARGUMENTS) =>
-            {
-                None
+            Expression::Identifier(id) if id.is_assignment_target(strict) => {
+                Some(Self::Identifier(*id))
             }
-            Expression::Identifier(id) => Some(Self::Identifier(*id)),
             Expression::PropertyAccess(access) => Some(Self::Access(access.clone())),
             Expression::Parenthesized(p) => Self::from_expression_simple(p.expression(), strict),
             _ => None,
+        }
+    }
+
+    /// Converts an element of a literal into the element of a pattern: its target, and its default if it has one.
+    /// Returns `None` if the element isn't allowed in a pattern.
+    pub(crate) fn with_default(
+        element: &Expression,
+        strict: bool,
+    ) -> Option<(Self, Option<Expression>)> {
+        match element {
+            Expression::Assign(assign) if assign.op() == AssignOp::Assign => {
+                Some((assign.lhs().clone(), Some(assign.rhs().clone())))
+            }
+            _ => Some((Self::from_expression(element, strict)?, None)),
         }
     }
 }
