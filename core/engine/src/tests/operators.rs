@@ -415,6 +415,37 @@ fn delete_behind_a_private_member() {
 }
 
 #[test]
+fn delete_through_brackets() {
+    for (source, left) in [
+        ("delete (a.b)", "c d"),
+        ("delete ((a['b']))", "c d"),
+        ("delete (a?.b)", "c d"),
+        ("delete ((a)?.['b'])", "c d"),
+        ("delete ((a?.b))", "c d"),
+        ("delete (a?.c.d)", "b,c "),
+        // The value of a comma is no property.
+        ("delete (0, a?.b)", "b,c d"),
+    ] {
+        run_test_actions([TestAction::assert_eq(
+            format!(
+                "const a = {{ b: 1, c: {{ d: 1 }} }}; {source} + ' ' + Object.keys(a) + ' ' + Object.keys(a.c)"
+            ),
+            js_string!(format!("true {left}").as_str()),
+        )]);
+    }
+    for source in [
+        "let ran = 0; delete (null?.[ran = 1]) && ran === 0",
+        "let ran = 0; const a = { get b() { ran = 1 } }; delete (a?.b) && ran === 0 && !('b' in a)",
+        "const a = Object.defineProperty({}, 'b', { value: 1 }); delete (a?.b) === false && 'b' in a",
+        "const a = Object.defineProperty({}, 'b', { value: 1 });
+         (() => { 'use strict'; try { delete (a?.b) } catch (e) { return e instanceof TypeError } })()",
+        "const a = new (class { #b = { c: 1 }; f() { return delete (this?.#b.c) && !('c' in this.#b) } })(); a.f()",
+    ] {
+        run_test_actions([TestAction::assert(source)]);
+    }
+}
+
+#[test]
 fn delete_optional_chaining() {
     run_test_actions([
         // Basic: delete o?.prop actually removes the property descriptor.
