@@ -1,6 +1,6 @@
 use crate::{
     Context, JsResult, JsString, JsSymbol, JsValue,
-    object::{JsObject, PrivateName},
+    object::{JsObject, PrivateName, internal_methods::NameInScope},
 };
 use boa_ast::scope::{BindingLocator, BindingLocatorScope, Scope};
 use boa_gc::{Finalize, Gc, Trace};
@@ -459,18 +459,44 @@ impl Context {
     /// Only use if the binding origin is unknown or comes from a `var` declaration. Lexical bindings
     /// are completely removed of runtime checks because the specification guarantees that runtime
     /// semantics cannot add or remove lexical bindings.
+    #[inline]
     pub(crate) fn find_runtime_binding(&mut self, locator: &mut BindingLocator) -> JsResult<()> {
-        let deleted_binding = self.is_deleted_binding(locator);
-
-        let global = self.vm.frame().realm.environment();
-        if let Some(env) = self.vm.frame().environments.current_declarative_ref(global)
-            && !env.with()
-            && !env.poisoned()
-            && !deleted_binding
-        {
+        if self.is_where_compiled(locator) {
             return Ok(());
         }
+        self.search_runtime_binding::<false>(locator).map(drop)
+    }
 
+    /// Finds the binding of a name that is read, like [`Self::find_runtime_binding`].
+    ///
+    /// An object that can finds the name and reads it at once. Its value is returned then, and [`Self::get_binding`] must not be
+    /// called for it.
+    #[inline]
+    pub(crate) fn find_runtime_binding_to_read(
+        &mut self,
+        locator: &mut BindingLocator,
+    ) -> JsResult<Option<JsValue>> {
+        if self.is_where_compiled(locator) {
+            return Ok(None);
+        }
+        self.search_runtime_binding::<true>(locator)
+    }
+
+    /// Whether no `with` environment and no `eval` call can have changed the binding that the compiler has found.
+    #[inline]
+    fn is_where_compiled(&self, locator: &BindingLocator) -> bool {
+        let frame = self.vm.frame();
+        let env = frame
+            .environments
+            .current_declarative_ref(frame.realm.environment());
+        env.is_some_and(|env| !env.with() && !env.poisoned()) && !self.is_deleted_binding(locator)
+    }
+
+    fn search_runtime_binding<const READS: bool>(
+        &mut self,
+        locator: &mut BindingLocator,
+    ) -> JsResult<Option<JsValue>> {
+        let deleted_binding = self.is_deleted_binding(locator);
         let (global, min_index) = match locator.scope() {
             BindingLocatorScope::GlobalObject | BindingLocatorScope::GlobalDeclarative => (true, 0),
             BindingLocatorScope::Stack(_) if deleted_binding => (false, 0),
@@ -490,15 +516,25 @@ impl Context {
                             }
                             locator.set_scope(b.scope());
                             locator.set_binding_index(b.binding_index());
-                            return Ok(());
+                            return Ok(None);
                         }
                     } else if !env.with() {
-                        return Ok(());
+                        return Ok(None);
                     }
                 }
                 Environment::Object(o) => {
                     let o = o.clone();
                     let key = locator.name().clone();
+                    if READS && let Some(get_name) = o.vtable().__get_name__ {
+                        match get_name(&o, &key.clone().into(), self)? {
+                            NameInScope::Absent => continue,
+                            NameInScope::Value(value) => {
+                                locator.set_scope(BindingLocatorScope::Stack(index));
+                                return Ok(Some(value));
+                            }
+                            NameInScope::Unknown => {}
+                        }
+                    }
                     if o.has_property(key.clone(), self)? {
                         if let Some(unscopables) = o.get(JsSymbol::unscopables(), self)?.as_object()
                             && unscopables.get(key.clone(), self)?.to_boolean()
@@ -506,7 +542,7 @@ impl Context {
                             continue;
                         }
                         locator.set_scope(BindingLocatorScope::Stack(index));
-                        return Ok(());
+                        return Ok(None);
                     }
                 }
             }
@@ -522,14 +558,14 @@ impl Context {
                 if let Some(binding) = current_scope.get_binding(locator.name()) {
                     locator.set_scope(binding.scope());
                     locator.set_binding_index(binding.binding_index());
-                    return Ok(());
+                    return Ok(None);
                 }
                 scope = current_scope.outer();
             }
 
             locator.set_scope(BindingLocatorScope::GlobalObject);
             locator.set_binding_index(0);
-            return Ok(());
+            return Ok(None);
         }
 
         if global
@@ -540,7 +576,7 @@ impl Context {
             locator.set_binding_index(b.binding_index());
         }
 
-        Ok(())
+        Ok(None)
     }
 
     /// Finds the object environment that contains the binding and returns the `this` value of the object environment.

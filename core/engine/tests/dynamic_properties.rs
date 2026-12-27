@@ -397,6 +397,224 @@ fn a_question_is_one_search() {
 }
 
 #[test]
+fn a_with_reads_a_name_by_one_search_and_writes_it_by_two() {
+    let of = |source: &str| {
+        format!(
+            "const o = bag(null, {{ n: 1, fixed: 1 }}); let outer, converted = 0;
+            const value = {{ valueOf() {{ converted++; return 1 }} }};
+            const asked = steps(o, () => {{ with (o) {source} }});
+            return converted ? 'converted' : asked"
+        )
+    };
+    let cases = [
+        ("n", "find n, get n"),
+        ("(() => { 'use strict'; n })()", "find n, get n"),
+        ("typeof n", "find n, get n"),
+        ("typeof m", "find m"),
+        ("outer", "find outer"),
+        ("n = 2", "find n, find n, set n"),
+        ("(() => { 'use strict'; n = 2 })()", "find n, find n, set n"),
+        ("n += 1", "find n, get n, find n, set n"),
+        ("n++", "find n, get n, find n, set n"),
+        ("n ??= 2", "find n, get n"),
+        ("n &&= 2", "find n, get n, find n, set n"),
+        ("[n] = [2]", "find n, find n, set n"),
+        ("outer = 2", "find outer"),
+        ("delete n", "find n, find n, delete n, find n"),
+        // A value that nobody takes isn't converted.
+        ("fixed = value", "find fixed, find value, find fixed"),
+        (
+            "(() => { 'use strict'; fixed = value })()",
+            "find fixed, find value, find fixed",
+        ),
+    ];
+    let cases = cases.map(|(source, expected)| (of(source), format!("{expected:?}")));
+    check(
+        &cases
+            .each_ref()
+            .map(|(source, expected)| (&**source, &**expected)),
+    );
+    // An object that can't answer at once isn't asked in vain before the long way.
+    check(&[
+        (
+            "const o = bag({}, { n: 1 }); return steps(o, () => { with (o) typeof m })",
+            r#""find m""#,
+        ),
+        (
+            "const o = bag(null, { n: 1 }); o[Symbol.iterator] = 0; return steps(o, () => { with (o) typeof m })",
+            r#""find m""#,
+        ),
+    ]);
+    // A write goes to the object's own name, whatever is behind the object or stored in it.
+    check(&[
+        (
+            "const o = bag({ n: 0 }, { n: 1 }); return steps(o, () => { with (o) n = 2 })",
+            r#""find n, find n, set n""#,
+        ),
+        (
+            "const o = bag(null, { n: 1 }); o[Symbol.iterator] = 0; return steps(o, () => { with (o) n = 2 })",
+            r#""find n, find n, set n""#,
+        ),
+    ]);
+}
+
+/// An ordinary object, a proxy that passes everything on, and native objects without and with a prototype.
+const FOUR: &str = "const four = values => [{ ...values }, new Proxy({ ...values }, {}), bag(null, values), bag(Object.prototype, values)];";
+
+#[test]
+fn a_write_in_a_with_whose_name_goes_meanwhile() {
+    let cases = [
+        // Sloppy code writes the name again, strict code gets an error.
+        (
+            "return four({ n: 0 }).map(o => { with (o) n = (delete o.n, 1); return o.n })",
+            "[1,1,1,1]",
+        ),
+        (
+            "return four({ n: 0 }).map(o => { with (o) return [thrown(() => { 'use strict'; n = (delete o.n, 1) }), 'n' in o] })",
+            r#"[["ReferenceError",false],["ReferenceError",false],["ReferenceError",false],["ReferenceError",false]]"#,
+        ),
+        // It goes to that object, though there is another one of the name behind it.
+        (
+            "return four({ n: 0 }).map(o => { var n = 'outer'; with (o) n = (delete o.n, 1); return [o.n, n] })",
+            r#"[[1,"outer"],[1,"outer"],[1,"outer"],[1,"outer"]]"#,
+        ),
+        (
+            "return four({ n: 0 }).map(o => { var n = 'outer'; with (o) return [thrown(() => { 'use strict'; n = (delete o.n, 1) }), 'n' in o, n] })",
+            r#"[["ReferenceError",false,"outer"],["ReferenceError",false,"outer"],["ReferenceError",false,"outer"],["ReferenceError",false,"outer"]]"#,
+        ),
+        // It is still there in the prototype.
+        (
+            "return [Object.create({ n: 5 }, { n: { value: 0, configurable: true } }), bag({ n: 5 }, { n: 0 })].map(o => {
+                with (o) (() => { 'use strict'; n = (delete o.n, 1) })();
+                return [o.n, Object.hasOwn(o, 'n')];
+            })",
+            "[[1,true],[1,true]]",
+        ),
+        // The value is worked out before the name is looked for.
+        (
+            "return four({ n: 0 }).map(o => { var n = 'outer'; const g = () => { delete o.n; return [1] }; with (o) [n] = g(); return [n, 'n' in o] })",
+            "[[1,false],[1,false],[1,false],[1,false]]",
+        ),
+        (
+            "return four({ n: 0 }).map(o => { var n = 'outer'; const g = () => { delete o.n; return [1] }; with (o) for (n of g()); return [n, 'n' in o] })",
+            "[[1,false],[1,false],[1,false],[1,false]]",
+        ),
+        // The outer assignment keeps its name, whether the inner one is left out or not.
+        (
+            "return four({ n: undefined, y: 0 }).map(o => { with (o) y = (n ??= 1); return [o.n, o.y] })",
+            "[[1,1],[1,1],[1,1],[1,1]]",
+        ),
+        (
+            "return four({ n: 2, y: 0 }).map(o => { with (o) y = (n ??= 1); return [o.n, o.y] })",
+            "[[2,2],[2,2],[2,2],[2,2]]",
+        ),
+        (
+            "return four({ n: 2, y: 0 }).map(o => { with (o) y = (n ||= 1); return [o.n, o.y] })",
+            "[[2,2],[2,2],[2,2],[2,2]]",
+        ),
+        (
+            "return four({ n: 0, y: 3 }).map(o => { with (o) y = (n &&= 1); return [o.n, o.y] })",
+            "[[0,0],[0,0],[0,0],[0,0]]",
+        ),
+    ];
+    let cases = cases.map(|(source, expected)| (format!("{FOUR} {source}"), expected));
+    check(
+        &cases
+            .each_ref()
+            .map(|(source, expected)| (&**source, *expected)),
+    );
+}
+
+#[test]
+fn a_write_in_a_with_that_is_refused() {
+    check(&[
+        (
+            "const o = bag(null, { fixed: 0 }); with (o) { fixed = 1; return [fixed, thrown(() => { 'use strict'; fixed = 1 }), fixed] }",
+            r#"[0,"TypeError",0]"#,
+        ),
+        // The property goes while its new value is converted: there is nothing to write, and nothing is wrong.
+        (
+            "const o = bag(null, { number: 0 }), value = { valueOf() { delete o.number; return 1 } };
+            with (o) return [thrown(() => { 'use strict'; number = value; return 'written' }), 'number' in o]",
+            r#"["written",false]"#,
+        ),
+        // A new name that the type refuses.
+        (
+            "const o = bag(null, { never: 0 }); with (o) never = (delete o.never, 1); return 'never' in o",
+            "false",
+        ),
+    ]);
+}
+
+#[test]
+fn a_with_reads_what_the_object_answers() {
+    check(&[
+        // An error of the search comes through, wherever the name stands.
+        (
+            "const o = bag(null, { n: 1 }, name => { if (name === 'n') throw new RangeError() });
+            with (o) return [thrown(() => n), thrown(() => typeof n), thrown(() => { n = 1 }), thrown(() => delete n), thrown(() => n())]",
+            r#"["RangeError","RangeError","RangeError","RangeError","RangeError"]"#,
+        ),
+        (
+            "with (bag(null, { lazy() { throw new RangeError() } })) return [thrown(() => lazy), thrown(() => typeof lazy)]",
+            r#"["RangeError","RangeError"]"#,
+        ),
+        // A name without a value is there all the same.
+        (
+            "with (bag(null, { Math: undefined })) return [typeof Math, thrown(() => Math()), typeof Date]",
+            r#"["undefined","TypeError","function"]"#,
+        ),
+        // `@@unscopables`, inherited, stored, and stored by the search itself.
+        (
+            "var n = 'outer'; const block = { [Symbol.unscopables]: { n: true } };
+            const stored = bag(null, { n: 1, m: 2 }); stored[Symbol.unscopables] = { n: true };
+            const late = bag(null, { n: 1, m: 2 }, () => { late[Symbol.unscopables] = { n: true } });
+            return [bag(block, { n: 1, m: 2 }), stored, late].map(o => { with (o) return [n, m, typeof n] })",
+            r#"[["outer",2,"string"],["outer",2,"string"],["outer",2,"string"]]"#,
+        ),
+        (
+            "var n = 'outer'; const o = bag(null, { n: 1 }); o[Symbol.unscopables] = { n: true };
+            with (o) { n = 'written'; n += '!' } return [n, o.n]",
+            r#"["written!",1]"#,
+        ),
+        // What isn't the object's own may be its prototype's, also of one that the search has set.
+        (
+            "const o = bag(Object.prototype, {}); with (o) return [toString(), valueOf() === o]",
+            r#"["[object Object]",true]"#,
+        ),
+        (
+            "var n = 'outer'; const o = bag(null, {}, () => { Object.setPrototypeOf(o, { n: 'inherited' }) });
+            with (o) return [n, typeof n]",
+            r#"["inherited","string"]"#,
+        ),
+        // The place that a read has found is the one that is written, and the object is the `this` of a call.
+        (
+            "var n = 'outer'; const o = bag(null, { n: 1, f() { return this === o } });
+            with (o) { n += 1; n++; return [o.n, f()].concat(((n) => n)('inner')) }",
+            r#"[3,true,"inner"]"#,
+        ),
+        // Nothing is remembered: a name that comes later is found then.
+        (
+            "var late = 'outer'; const o = bag(null, {}); let read, type; with (o) { read = () => late; type = () => typeof absent }
+            return [read(), type(), (o.late = 1, o.absent = 1, read()), type(), (delete o.late, delete o.absent, read()), type()]",
+            r#"["outer","undefined",1,"number","outer","undefined"]"#,
+        ),
+        (
+            "with (bag(null, { a: 'outer', b: 'outer' })) with (bag(null, { b: 'inner' })) return [a, b]",
+            r#"["outer","inner"]"#,
+        ),
+        (
+            "with (new Proxy(bag(null, { n: 1 }), {})) { n++; return [n, typeof m] }",
+            r#"[2,"undefined"]"#,
+        ),
+        (
+            "const o = scope({ n: 1 }); with (o) { n++; return [n, typeof toString] }",
+            r#"[2,"function"]"#,
+        ),
+    ]);
+}
+
+#[test]
 fn an_heir_reads_and_writes_the_object() {
     check(&[
         (

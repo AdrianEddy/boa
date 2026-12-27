@@ -13,7 +13,8 @@ use thin_vec::ThinVec;
 use super::{
     IndexedProperties, JsObject, JsPrototype, NativeObject, Object, ObjectData, PropertyMap,
     internal_methods::{
-        InternalMethodPropertyContext, InternalObjectMethods, ORDINARY_INTERNAL_METHODS,
+        InternalMethodPropertyContext, InternalObjectMethods, NameInScope,
+        ORDINARY_INTERNAL_METHODS,
         immutable_prototype::immutable_prototype_exotic_set_prototype_of,
         is_compatible_property_descriptor, ordinary_define_own_property, ordinary_delete,
         ordinary_get, ordinary_get_own_property, ordinary_has_property, ordinary_own_property_keys,
@@ -284,6 +285,8 @@ impl<T: DynamicProperties> DynamicObjectTemplate<T> {
         __set__: dynamic_set::<T>,
         __delete__: dynamic_delete::<T>,
         __own_property_keys__: dynamic_own_property_keys::<T>,
+        __get_name__: Some(get_name::<T>),
+        __set_name__: Some(set_name::<T>),
         // Two objects with the same shape can have different names.
         ordinary_named_get: false,
         ordinary_named_set: false,
@@ -554,4 +557,51 @@ fn dynamic_own_property_keys<T: DynamicProperties>(
     );
     keys.extend(stored);
     Ok(keys)
+}
+
+/// Whether nobody but the type can answer for a name, and nothing (`@@unscopables`) can block one.
+fn stands_alone(obj: &JsObject) -> bool {
+    let object = obj.borrow();
+    object.prototype().is_none() && object.properties().storage.is_empty()
+}
+
+/// `HasBinding` and `GetBindingValue` of an Object Environment Record in one.
+///
+/// The specification asks the object three times for the name. No script runs between these questions, so none can tell.
+fn get_name<T: DynamicProperties>(
+    obj: &JsObject,
+    key: &PropertyKey,
+    context: &mut Context,
+) -> JsResult<NameInScope> {
+    if !stands_alone(obj) {
+        return Ok(NameInScope::Unknown);
+    }
+    let object = typed::<T>(obj);
+    let found = T::find(object, key, context)?;
+    // The search can have run a script.
+    if !stands_alone(obj) {
+        return Ok(NameInScope::Unknown);
+    }
+    let Some(found) = found else {
+        return Ok(NameInScope::Absent);
+    };
+    T::get(object, key, found, context).map(NameInScope::Value)
+}
+
+/// `SetMutableBinding` of an Object Environment Record, for a name that the object has itself. The answer is that of `[[Set]]`.
+fn set_name<T: DynamicProperties>(
+    obj: &JsObject,
+    key: &PropertyKey,
+    value: &JsValue,
+    context: &mut Context,
+) -> JsResult<Option<bool>> {
+    let object = typed::<T>(obj);
+    let Some(found) = T::find(object, key, context)? else {
+        return Ok(None);
+    };
+    // Not converted for a property that doesn't take it.
+    if !T::attributes(object, key, &found).contains(Attribute::WRITABLE) {
+        return Ok(Some(false));
+    }
+    T::set(object, key, found, value.clone(), context).map(Some)
 }

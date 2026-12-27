@@ -1,7 +1,7 @@
 use boa_ast::scope::{BindingLocator, BindingLocatorScope};
 
 use crate::{
-    Context, JsError, JsExpect, JsNativeError, JsResult,
+    Context, JsError, JsExpect, JsNativeError, JsResult, JsValue,
     environments::Environment,
     vm::opcode::{IndexOperand, Operation, RegisterOperand},
 };
@@ -57,11 +57,7 @@ impl SetName {
 
         context.find_runtime_binding(&mut binding_locator)?;
 
-        verify_initialized(&binding_locator, context)?;
-
-        context.set_binding(&binding_locator, value.clone(), strict)?;
-
-        Ok(())
+        assign(&binding_locator, value, strict, context)
     }
 }
 
@@ -93,11 +89,7 @@ impl SetNameByLocator {
             context.find_runtime_binding(&mut binding_locator)?;
         }
 
-        verify_initialized(&binding_locator, context)?;
-
-        context.set_binding(&binding_locator, value.clone(), strict)?;
-
-        Ok(())
+        assign(&binding_locator, value, strict, context)
     }
 }
 
@@ -126,6 +118,43 @@ impl Operation for PopLocator {
     const NAME: &'static str = "PopLocator";
     const INSTRUCTION: &'static str = "INST - PopLocator";
     const COST: u8 = 1;
+}
+
+/// Assigns the value to the binding pointed by `locator`.
+fn assign(
+    locator: &BindingLocator,
+    value: JsValue,
+    strict: bool,
+    context: &mut Context,
+) -> JsResult<()> {
+    if let BindingLocatorScope::Stack(index) = locator.scope() {
+        match context.environment_expect(index) {
+            Environment::Declarative(env) => {
+                if env.get(locator.binding_index()).is_some() {
+                    env.set(locator.binding_index(), value);
+                    return Ok(());
+                }
+            }
+            Environment::Object(object) => {
+                if let Some(set_name) = object.vtable().__set_name__ {
+                    let object = object.clone();
+                    match set_name(&object, &locator.name().clone().into(), &value, context)? {
+                        Some(false) if strict => {
+                            let name = locator.name().to_std_string_escaped();
+                            return Err(JsNativeError::typ()
+                                .with_message(format!("cannot set non-writable property: {name}"))
+                                .into());
+                        }
+                        Some(_) => return Ok(()),
+                        None => {}
+                    }
+                }
+            }
+        }
+    }
+
+    verify_initialized(locator, context)?;
+    context.set_binding(locator, value, strict)
 }
 
 /// Checks that the binding pointed by `locator` exists and is initialized.

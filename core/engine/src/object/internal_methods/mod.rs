@@ -396,6 +396,8 @@ pub(crate) const ORDINARY_INTERNAL_METHODS: InternalObjectMethods = InternalObje
     ordinary_named_set: true,
     __get_native_property__: |_, _, _| Err(no_native_properties()),
     __set_native_property__: |_, _, _, _| Err(no_native_properties()),
+    __get_name__: None,
+    __set_name__: None,
     answers_for_itself: false,
 };
 
@@ -482,8 +484,31 @@ pub struct InternalObjectMethods {
     /// Writes the native property with this number, where an inline cache remembers it.
     pub(crate) __set_native_property__: fn(&JsObject, u32, JsValue, &mut Context) -> JsResult<bool>,
 
+    /// Reads a name for a `with` statement in one step, for an object that can.
+    ///
+    /// The steps of the specification are `[[HasProperty]]`, `@@unscopables` and `[[Get]]`. An object may answer at once if no
+    /// script can tell the difference.
+    pub(crate) __get_name__:
+        Option<fn(&JsObject, &PropertyKey, &mut Context) -> JsResult<NameInScope>>,
+
+    /// Writes a name for a `with` statement in one step, for an object that can. The answer is that of `[[Set]]`, and `None`
+    /// where the steps of the specification have to be taken: `[[HasProperty]]` and `[[Set]]`.
+    pub(crate) __set_name__:
+        Option<fn(&JsObject, &PropertyKey, &JsValue, &mut Context) -> JsResult<Option<bool>>>,
+
     /// See [`JsObject::answers_for_itself`].
     pub(crate) answers_for_itself: bool,
+}
+
+/// What an object says at once of a name that a script reads in a `with` statement.
+#[derive(Debug)]
+pub(crate) enum NameInScope {
+    /// The name isn't this object's.
+    Absent,
+    /// The name is this object's, with this value.
+    Value(JsValue),
+    /// The steps of the specification have to be taken one after the other.
+    Unknown,
 }
 
 /// The return value of an internal method (`[[Call]]` or `[[Construct]]`).
