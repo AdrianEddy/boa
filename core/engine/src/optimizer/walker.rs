@@ -1,6 +1,7 @@
 use super::PassAction;
 use boa_ast::{
-    Expression,
+    Expression, Spanned,
+    expression::{Parenthesized, access::PropertyAccessField},
     visitor::{VisitWith, VisitorMut},
 };
 use std::{convert::Infallible, ops::ControlFlow};
@@ -54,6 +55,24 @@ where
             }
         }
 
+        ControlFlow::Continue(())
+    }
+
+    /// Leaves a key that has been worked out in brackets. The compiler tells it by them from one that is written out, which
+    /// makes a difference to a host: see `HostHooks::call_member_that_is_no_function`.
+    fn visit_property_access_field_mut(
+        &mut self,
+        field: &'ast mut PropertyAccessField,
+    ) -> ControlFlow<Self::BreakTy> {
+        let PropertyAccessField::Expr(key) = field else {
+            return ControlFlow::Continue(());
+        };
+        let is_written_out = matches!(**key, Expression::Literal(_));
+        self.visit_expression_mut(key)?;
+        if !is_written_out && let Expression::Literal(literal) = &**key {
+            let brackets = Parenthesized::new(literal.clone().into(), literal.span());
+            **key = brackets.into();
+        }
         ControlFlow::Continue(())
     }
 }

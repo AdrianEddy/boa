@@ -50,7 +50,7 @@ Location     Handler      Opcode                            Operands
   0001ae                    GetPropertyByName                 dst:r01, value:r01, ic:(name:c entries:())
   0001bb                    PushFromRegister                  src:r03
   0001c0                    PushFromRegister                  src:r01
-  0001c5                    Call                              argument_count:0
+  0001c5                    CallMember                        argument_count:0
   0001ca                    PopIntoRegister                   dst:r01
   0001cf                    StoreUndefined                    dst:r03
   0001d4                    Jump                              address:0001de
@@ -61,7 +61,7 @@ Location     Handler      Opcode                            Operands
   000201                    JumpIfNullOrUndefined             value:r01, address:000228
   00020a                    PushFromRegister                  src:r03
   00020f                    PushFromRegister                  src:r01
-  000214                    Call                              argument_count:0
+  000214                    CallMember                        argument_count:0
   000219                    PopIntoRegister                   dst:r01
   00021e                    StoreUndefined                    dst:r03
   000223                    Jump                              address:00022d

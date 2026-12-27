@@ -213,6 +213,55 @@ impl Operation for Call {
     const COST: u8 = 3;
 }
 
+/// `CallMember` implements the Opcode Operation for `Opcode::CallMember`
+///
+/// Operation:
+///  - Call a member of an object whose name is written out.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CallMember;
+
+impl CallMember {
+    #[inline(always)]
+    pub(super) fn operation(argument_count: IndexOperand, context: &mut Context) -> JsResult<()> {
+        let func = context
+            .vm
+            .stack
+            .calling_convention_get_function(argument_count.into());
+
+        if let Some(object) = func.as_object()
+            && object.is_callable()
+        {
+            object.__call__(argument_count.into()).resolve(context)?;
+            return Ok(());
+        }
+        Self::ask_the_host(argument_count.into(), context)
+    }
+
+    /// Takes the call from the stack and leaves the host's answer there.
+    #[cold]
+    #[inline(never)]
+    fn ask_the_host(argument_count: usize, context: &mut Context) -> JsResult<()> {
+        let arguments = context
+            .vm
+            .stack
+            .calling_convention_pop_arguments(argument_count);
+        let value = context.vm.stack.pop();
+        let this = context.vm.stack.pop();
+        let hooks = context.host_hooks();
+        let result = hooks
+            .call_member_that_is_no_function(&value, &this, &arguments, context)
+            .unwrap_or_else(|| Err(Call::handle_not_callable()))?;
+        context.vm.stack.push(result);
+        Ok(())
+    }
+}
+
+impl Operation for CallMember {
+    const NAME: &'static str = "CallMember";
+    const INSTRUCTION: &'static str = "INST - CallMember";
+    const COST: u8 = 3;
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CallSpread;
 

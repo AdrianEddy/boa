@@ -514,6 +514,7 @@ impl CodeBlock {
                 format!("scope_index:{scope_index}")
             }
             Instruction::Call { argument_count }
+            | Instruction::CallMember { argument_count }
             | Instruction::New { argument_count }
             | Instruction::SuperCall { argument_count } => {
                 format!("argument_count:{argument_count}")
@@ -967,8 +968,7 @@ impl CodeBlock {
             | Instruction::Reserved49
             | Instruction::Reserved50
             | Instruction::Reserved51
-            | Instruction::Reserved52
-            | Instruction::Reserved53 => unreachable!("Reserved opcodes are unreachable"),
+            | Instruction::Reserved52 => unreachable!("Reserved opcodes are unreachable"),
         }
     }
 }

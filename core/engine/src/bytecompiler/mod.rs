@@ -58,7 +58,7 @@ use boa_ast::{
     expression::{
         Call, Identifier, New, Optional, OptionalOperationKind,
         access::{PropertyAccess, PropertyAccessField},
-        literal::ObjectMethodDefinition,
+        literal::{LiteralKind, ObjectMethodDefinition},
         operator::{
             Binary,
             assign::AssignTarget,
@@ -2007,6 +2007,38 @@ impl<'ctx> ByteCompiler<'ctx> {
         }
     }
 
+    /// Whether the callee is a member whose name is written out, `object.name` or `object["name"]`. The host may have a say in
+    /// such a call.
+    fn is_named_member(callee: &Expression) -> bool {
+        match callee.flatten() {
+            Expression::PropertyAccess(PropertyAccess::Simple(access)) => {
+                Self::is_written_out(access.field())
+            }
+            Expression::Optional(optional) => Self::is_named_link(optional, optional.chain().len()),
+            _ => false,
+        }
+    }
+
+    /// The same for the part of an optional chain in front of the item with this index.
+    fn is_named_link(optional: &Optional, index: usize) -> bool {
+        match index.checked_sub(1).map(|i| optional.chain()[i].kind()) {
+            None => Self::is_named_member(optional.target()),
+            Some(OptionalOperationKind::SimplePropertyAccess { field }) => {
+                Self::is_written_out(field)
+            }
+            Some(_) => false,
+        }
+    }
+
+    fn is_written_out(field: &PropertyAccessField) -> bool {
+        match field {
+            PropertyAccessField::Const(_) => true,
+            PropertyAccessField::Expr(key) => {
+                matches!(&**key, Expression::Literal(key) if matches!(key.kind(), LiteralKind::String(_)))
+            }
+        }
+    }
+
     /// Compile an optional chain expression, prepending `this` to the property value in the stack.
     ///
     /// This compiles the access in a way that the state of the stack after executing the optional
@@ -2049,13 +2081,15 @@ impl<'ctx> ByteCompiler<'ctx> {
             .expect("chain must have at least one element");
         assert!(first.shorted());
 
-        self.compile_optional_item_kind(first.kind(), purposes[1], this, value);
+        let is_member = Self::is_named_link(optional, 0);
+        self.compile_optional_item_kind(first.kind(), is_member, purposes[1], this, value);
 
         for (i, item) in rest.iter().enumerate() {
             if item.shorted() {
                 jumps.push(self.jump_if_null_or_undefined(value));
             }
-            self.compile_optional_item_kind(item.kind(), purposes[i + 2], this, value);
+            let is_member = Self::is_named_link(optional, i + 1);
+            self.compile_optional_item_kind(item.kind(), is_member, purposes[i + 2], this, value);
         }
 
         let skip_undef = self.jump();
@@ -2106,20 +2140,29 @@ impl<'ctx> ByteCompiler<'ctx> {
 
         if chain_len == 1 {
             // The only item is also the last — emit delete.
-            self.compile_optional_delete_final(first.kind(), &this, &value, dst);
+            let is_member = Self::is_named_link(optional, 0);
+            self.compile_optional_delete_final(first.kind(), is_member, &this, &value, dst);
         } else {
             // Not the last — emit a regular get.
-            self.compile_optional_item_kind(first.kind(), purposes[1], &this, &value);
+            let is_member = Self::is_named_link(optional, 0);
+            self.compile_optional_item_kind(first.kind(), is_member, purposes[1], &this, &value);
 
             for (i, item) in rest.iter().enumerate() {
                 if item.shorted() {
                     jumps.push(self.jump_if_null_or_undefined(&value));
                 }
+                let is_member = Self::is_named_link(optional, i + 1);
                 if i == rest.len() - 1 {
                     // Last item — emit delete.
-                    self.compile_optional_delete_final(item.kind(), &this, &value, dst);
+                    self.compile_optional_delete_final(item.kind(), is_member, &this, &value, dst);
                 } else {
-                    self.compile_optional_item_kind(item.kind(), purposes[i + 2], &this, &value);
+                    self.compile_optional_item_kind(
+                        item.kind(),
+                        is_member,
+                        purposes[i + 2],
+                        &this,
+                        &value,
+                    );
                 }
             }
         }
@@ -2142,6 +2185,7 @@ impl<'ctx> ByteCompiler<'ctx> {
     fn compile_optional_delete_final(
         &mut self,
         kind: &OptionalOperationKind,
+        is_member: bool,
         this: &Register,
         value: &Register,
         dst: &Register,
@@ -2171,7 +2215,7 @@ impl<'ctx> ByteCompiler<'ctx> {
             }
             OptionalOperationKind::Call { .. } => {
                 // `delete obj?.method()` — evaluate the call, then return true.
-                self.compile_optional_item_kind(kind, Purpose::Value, this, value);
+                self.compile_optional_item_kind(kind, is_member, Purpose::Value, this, value);
                 self.bytecode.emit_store_true(dst.variable());
             }
         }
@@ -2192,12 +2236,14 @@ impl<'ctx> ByteCompiler<'ctx> {
     /// - This should only be called after verifying that the previous value of the chain
     ///   is not null or undefined (if the operator `?.` was used).
     /// - This assumes that the state of the stack before compiling is `...rest, this, value`,
-    ///   since the operation compiled by this function could be a call.
+    ///   since the operation compiled by this function could be a call. `is_member` says whether that is a call of a
+    ///   [named member][Self::is_named_member].
     ///
     /// `purpose` is that of the result.
     fn compile_optional_item_kind(
         &mut self,
         kind: &OptionalOperationKind,
+        is_member: bool,
         purpose: Purpose,
         this: &Register,
         value: &Register,
@@ -2251,12 +2297,21 @@ impl<'ctx> ByteCompiler<'ctx> {
                     for arg in args {
                         self.compile_expr_to_stack(arg);
                     }
-                    self.bytecode.emit_call((args.len() as u32).into());
+                    self.emit_call_of(is_member, args.len());
                 }
 
                 self.pop_into_register(value);
                 self.bytecode.emit_store_undefined(this.variable());
             }
+        }
+    }
+
+    fn emit_call_of(&mut self, is_member: bool, argument_count: usize) {
+        let argument_count = (argument_count as u32).into();
+        if is_member {
+            self.bytecode.emit_call_member(argument_count);
+        } else {
+            self.bytecode.emit_call(argument_count);
         }
     }
 
@@ -2838,9 +2893,7 @@ impl<'ctx> ByteCompiler<'ctx> {
             }
             CallKind::Call if contains_spread => compiler.bytecode.emit_call_spread(),
             CallKind::Call => {
-                compiler
-                    .bytecode
-                    .emit_call((call.args().len() as u32).into());
+                compiler.emit_call_of(Self::is_named_member(call.function()), call.args().len());
             }
             CallKind::New if contains_spread => compiler.bytecode.emit_new_spread(),
             CallKind::New => compiler

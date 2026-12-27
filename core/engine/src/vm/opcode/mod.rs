@@ -1932,6 +1932,13 @@ generate_opcodes! {
     /// - Stack: this, func, argument_1, ... argument_n **=>** result
     Call { argument_count: IndexOperand },
 
+    /// Call a member of an object whose name is written out. The host is asked about one that isn't callable.
+    ///
+    /// - Operands:
+    ///   - argument_count: `IndexOperand`
+    /// - Stack: this, func, argument_1, ... argument_n **=>** result
+    CallMember { argument_count: IndexOperand },
+
     /// Call a function where the arguments contain spreads.
     ///
     /// Operands:
@@ -2333,8 +2340,6 @@ generate_opcodes! {
     Reserved51 => Reserved,
     /// Reserved [`Opcode`].
     Reserved52 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved53 => Reserved,
     /// Declare `var` type variable during eval declaration instantiation.
     ///
     /// - Operands:

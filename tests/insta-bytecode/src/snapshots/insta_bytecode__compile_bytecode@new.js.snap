@@ -28,7 +28,7 @@ Location     Handler      Opcode                            Operands
   000088                    PushFromRegister                  src:r05
   00008d                    GetFunction                       index:4, dst:r04
   000096                    PushFromRegister                  src:r04
-  00009b                    Call                              argument_count:1
+  00009b                    CallMember                        argument_count:1
   0000a0                    PopIntoRegister                   dst:r03
   0000a5                    GetIterator                       src:r03
   0000aa                    PushIteratorToArray               array:r02

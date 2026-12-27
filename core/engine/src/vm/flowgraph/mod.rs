@@ -155,6 +155,7 @@ impl CodeBlock {
                 }
                 Instruction::CallEval { .. }
                 | Instruction::Call { .. }
+                | Instruction::CallMember { .. }
                 | Instruction::New { .. }
                 | Instruction::SuperCall { .. }
                 | Instruction::ConcatToString { .. }
@@ -432,8 +433,7 @@ impl CodeBlock {
                 | Instruction::Reserved49
                 | Instruction::Reserved50
                 | Instruction::Reserved51
-                | Instruction::Reserved52
-                | Instruction::Reserved53 => unreachable!("Reserved opcodes are unreachable"),
+                | Instruction::Reserved52 => unreachable!("Reserved opcodes are unreachable"),
             }
         }
 

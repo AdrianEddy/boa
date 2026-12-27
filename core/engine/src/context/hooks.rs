@@ -242,6 +242,27 @@ pub trait HostHooks {
         false
     }
 
+    /// Calls a member of an object that isn't a function, for a host whose objects have members that a script can call all the
+    /// same.
+    ///
+    /// `object.name()` and `object["name"]()`, also with `?.` and in brackets, ask the host before they throw a `TypeError`.
+    /// `value` is what the member holds, and `this` is the object. The answer is the result of the call, and `None` leaves the
+    /// error to the engine.
+    ///
+    /// No other call asks: one of a name without an object, one with a computed key or a spread argument, a tagged template, a
+    /// `new`, or one from native code.
+    ///
+    /// The default implementation returns `None`, as the specification has no such calls.
+    fn call_member_that_is_no_function(
+        &self,
+        _value: &JsValue,
+        _this: &JsValue,
+        _arguments: &[JsValue],
+        _context: &mut Context,
+    ) -> Option<JsResult<JsValue>> {
+        None
+    }
+
     /// Gets the current UTC time of the host, in milliseconds since epoch.
     ///
     /// Defaults to using [`OffsetDateTime::now_utc`] on all targets,
