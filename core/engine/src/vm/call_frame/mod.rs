@@ -4,7 +4,7 @@
 
 use super::ActiveRunnable;
 use crate::{
-    JsValue,
+    JsObject, JsValue,
     builtins::iterable::IteratorRecord,
     bytecompiler::Register,
     environments::EnvironmentStack,
@@ -102,6 +102,22 @@ impl CallFrame {
             path: source_info.map().path().clone(),
             position: source_info.map().find(self.pc),
         }
+    }
+
+    /// Retrieves the objects of the `with` statements that enclose the running code, the innermost
+    /// one first.
+    ///
+    /// A function keeps the `with` statements around the place where it was written, no matter who
+    /// calls it, so this tells a native function in which scope the code that called it belongs.
+    ///
+    /// To learn that, ask the first frame of [`Context::stack_trace`][trace] alone. The frames below it
+    /// are other code, and one that waits for an indirect `eval` answers with no object, because
+    /// `eval` takes its environments away until it has ended.
+    ///
+    /// [trace]: crate::Context::stack_trace
+    #[inline]
+    pub fn with_objects(&self) -> impl Iterator<Item = &JsObject> {
+        self.environments.object_environments()
     }
 }
 

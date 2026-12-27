@@ -4,8 +4,8 @@ use crate::vm::CallFrame;
 use crate::vm::call_frame::CallFrameLocation;
 use crate::vm::source_info::SourcePath;
 use crate::{
-    Context, JsNativeError, JsNativeErrorKind, JsValue, Module, NativeFunction, TestAction,
-    js_string, property::Attribute, run_test_actions, run_test_actions_with,
+    Context, JsNativeError, JsNativeErrorKind, JsObject, JsResult, JsValue, Module, NativeFunction,
+    TestAction, js_string, property::Attribute, run_test_actions, run_test_actions_with,
 };
 use boa_ast::Position;
 use boa_macros::js_str;
@@ -851,4 +851,150 @@ fn throws_leave_the_value_stack_as_they_found_it() {
         );
         assert_eq!(context.vm.stack.len(), before, "{source}");
     }
+}
+
+/// A native function learns from the frame that called it which `with` statements enclose that
+/// code where it was written, whoever runs it.
+#[test]
+fn with_objects_of_the_calling_code() {
+    fn names(context: &mut Context) -> JsResult<JsValue> {
+        let objects: Vec<JsObject> = context
+            .stack_trace()
+            .next()
+            .map(|frame| frame.with_objects().cloned().collect())
+            .unwrap_or_default();
+        let mut names = Vec::new();
+        for object in objects {
+            let name = object.get(js_string!("name"), context)?;
+            names.push(name.to_string(context)?.to_std_string_escaped());
+        }
+        Ok(js_string!(names.join(" in ")).into())
+    }
+
+    let context = &mut Context::default();
+    context
+        .register_global_callable(
+            js_string!("scopes"),
+            0,
+            NativeFunction::from_copy_closure(|_, _, context| names(context)),
+        )
+        .unwrap();
+    let module = Module::parse(
+        Source::from_bytes("globalThis.ofModule = () => scopes();"),
+        None,
+        context,
+    )
+    .unwrap();
+    let evaluated = module.load_link_evaluate(context);
+    context.run_jobs().unwrap();
+    assert_eq!(
+        evaluated.state(),
+        PromiseState::Fulfilled(JsValue::undefined())
+    );
+    run_test_actions_with(
+        [
+            TestAction::run(indoc! {r#"
+                var a = { name: "a" }, b = { name: "b" };
+                Object.defineProperty(a, "seen", { get: scopes });
+                var ofA, readsA, sortsA, strictA, evalA, globalEvalA, madeA, asyncA, generatorA;
+                var classA, both, sorting, reaction, awaited;
+                with (a) {
+                    ofA = () => scopes();
+                    readsA = function () { return seen; };
+                    sortsA = (x, y) => { sorting = scopes(); return x - y; };
+                    strictA = function () { "use strict"; return scopes(); };
+                    evalA = () => eval("scopes()");
+                    globalEvalA = () => (0, eval)("scopes()");
+                    madeA = new Function("return scopes()");
+                    asyncA = async () => { await 0; return scopes(); };
+                    generatorA = function* () { yield scopes(); yield scopes(); };
+                    classA = class { field = scopes(); get own() { return scopes(); } };
+                    with (b) { both = () => scopes(); }
+                }
+                function inB(f) { with (b) { return f(); } }
+                function outside() { return a.seen; }
+            "#}),
+            // Called at once, from code without a `with`, and from another one.
+            TestAction::assert_eq("ofA()", js_str!("a")),
+            TestAction::assert_eq("inB(ofA)", js_str!("a")),
+            TestAction::assert_eq("inB(() => scopes())", js_str!("")),
+            TestAction::assert_eq("inB(outside)", js_str!("")),
+            TestAction::assert_eq("with (b) { scopes() }", js_str!("b")),
+            TestAction::assert_eq("with (b) { a.seen }", js_str!("b")),
+            // An accessor is told the code that reads it.
+            TestAction::assert_eq("inB(readsA)", js_str!("a")),
+            // Behind a statement that was left: by an exception, by `break`, by `return`.
+            TestAction::run(indoc! {r#"
+                var thrown, broken, returned;
+                try { with (a) { throw 0; } } catch { thrown = scopes(); }
+                for (const x of [1]) { with (a) { break; } }
+                broken = scopes();
+                (() => { try { with (a) { return 1; } } finally { returned = scopes(); } })();
+            "#}),
+            TestAction::assert_eq("thrown", js_str!("")),
+            TestAction::assert_eq("broken", js_str!("")),
+            TestAction::assert_eq("returned", js_str!("")),
+            // Statements within each other.
+            TestAction::assert_eq("both()", js_str!("b in a")),
+            TestAction::assert_eq("with (a) { inB(both) }", js_str!("b in a")),
+            // Handed to a builtin.
+            TestAction::assert_eq("inB(() => [1].map(ofA)[0])", js_str!("a")),
+            TestAction::run("inB(() => [2, 1].sort(sortsA))"),
+            TestAction::assert_eq("sorting", js_str!("a")),
+            TestAction::assert_eq("with (b) { [1].map(ofA)[0] }", js_str!("a")),
+            TestAction::assert_eq("with (b) { Reflect.apply(ofA, b, []) }", js_str!("a")),
+            TestAction::assert_eq("with (b) { new classA().own }", js_str!("a")),
+            TestAction::assert_eq("inB(ofA.bind(b))", js_str!("a")),
+            TestAction::assert_eq("inB(() => Reflect.apply(ofA, b, []))", js_str!("a")),
+            // Strict code, `eval`, and code that belongs to no place in a script: an indirect
+            // `eval`, `Function`, a module.
+            TestAction::assert_eq("inB(strictA)", js_str!("a")),
+            TestAction::assert_eq("inB(evalA)", js_str!("a")),
+            TestAction::assert_eq("inB(globalEvalA)", js_str!("")),
+            TestAction::assert_eq("inB(madeA)", js_str!("")),
+            TestAction::assert_eq("inB(ofModule)", js_str!("")),
+            TestAction::assert_eq("inB(() => new classA().field)", js_str!("a")),
+            TestAction::assert_eq("inB(() => new classA().own)", js_str!("a")),
+            // Resumed.
+            TestAction::run(indoc! {r#"
+                var resumed = generatorA();
+                resumed.next();
+            "#}),
+            TestAction::assert_eq("inB(() => resumed.next().value)", js_str!("a")),
+            // Waiting within a statement of its own, behind it, and sent out of it.
+            TestAction::run(indoc! {r#"
+                var waitsA, sentOut;
+                with (a) {
+                    waitsA = function* () {
+                        try { with (b) { yield scopes(); yield scopes(); } yield scopes(); }
+                        finally { sentOut = scopes(); }
+                    };
+                }
+                var waiting = waitsA();
+            "#}),
+            TestAction::assert_eq("waiting.next().value", js_str!("b in a")),
+            TestAction::assert_eq("inB(() => waiting.next().value)", js_str!("b in a")),
+            TestAction::assert_eq("inB(() => waiting.next().value)", js_str!("a")),
+            TestAction::run(
+                "waiting = waitsA(); waiting.next(); sentOut = null; inB(() => waiting.return());",
+            ),
+            TestAction::assert_eq("sentOut", js_str!("a")),
+            TestAction::run(indoc! {r#"
+                inB(() => Promise.resolve().then(ofA).then((names) => { reaction = names; }));
+                inB(() => asyncA().then((names) => { awaited = names; }));
+            "#}),
+            TestAction::inspect_context(|context| context.run_jobs().unwrap()),
+            TestAction::assert_eq("reaction", js_str!("a")),
+            TestAction::assert_eq("awaited", js_str!("a")),
+            // Called by the host, with no script running.
+            TestAction::inspect_context(|context| {
+                assert!(context.stack_trace().next().is_none());
+                let of_a = context.global_object().get(js_string!("ofA"), context);
+                let of_a = of_a.unwrap().as_callable().unwrap();
+                let names = of_a.call(&JsValue::undefined(), &[], context).unwrap();
+                assert_eq!(names, js_str!("a").into());
+            }),
+        ],
+        context,
+    );
 }

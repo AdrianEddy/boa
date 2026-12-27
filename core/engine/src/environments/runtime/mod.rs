@@ -389,8 +389,15 @@ impl EnvironmentStack {
 
     /// Indicate if the current environment stack has an object environment.
     pub(crate) fn has_object_environment(&self) -> bool {
-        self.iter_from_tip()
-            .any(|(env, _)| matches!(env, Environment::Object(_)))
+        self.object_environments().next().is_some()
+    }
+
+    /// The objects of the object environments, the most recently pushed one first.
+    pub(crate) fn object_environments(&self) -> impl Iterator<Item = &JsObject> {
+        self.iter_from_tip().filter_map(|(env, _)| match env {
+            Environment::Object(object) => Some(object),
+            Environment::Declarative(_) => None,
+        })
     }
 
     /// Create an `EnvironmentStack` snapshot suitable for storing in a closure.
