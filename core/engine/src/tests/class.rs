@@ -270,3 +270,51 @@ fn computed_name_of_a_class_element() {
         TestAction::assert_eq("count", 7 * 2 * 2 * 18),
     ]);
 }
+
+/// A constructor of a class with a heritage can only return an object or undefined, whether it has used `this` or not. Any other
+/// constructor ignores a primitive.
+#[test]
+fn what_a_constructor_returns() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            const derived = {
+                "super(); return 1": "TypeError", "super(); this.x = 1; return 1": "TypeError", "super(); if (this) return 0": "TypeError",
+                "super(); this.x = 1; return null": "TypeError", "super(); this.x = 1; return 'text'": "TypeError", "super(); this.x = 1; return Symbol()": "TypeError",
+                "super(); try { return 1 } finally { this.x = 1 }": "TypeError", "super(); this.x = 1; try { return 1 } catch { return {} }": "TypeError",
+                "this === 1; super()": "ReferenceError", "return 1; super()": "TypeError", "return; super()": "ReferenceError",
+                "(() => super())(); this.x = 1; return 1": "TypeError", "super(); eval('this.x = 1'); return 1": "TypeError",
+                "super(); this.x = 1": "x", "super(); this.x = 1; return": "x", "super(); this.x = 1; return undefined": "x", "super(); this.x = 1; return void 1": "x",
+                "super(); this.x = 1; return { y: 1 }": "y", "return { y: 1 }; super()": "y", "super(); this.x = 1; try { return 1 } finally { return { y: 1 } }": "y",
+                "super(); this.x = 1; try { return 1 } finally { throw 2 }": "threw 2",
+            };
+            const base = {
+                "return 1": "", "this.x = 1; return 1": "x", "this.x = 1; return null": "x", "this.x = 1; return Symbol()": "x", "this.x = 1": "x", "this.x = 1; return": "x",
+                "this.x = 1; return { y: 1 }": "y", "this.x = 1; try { return 1 } finally { throw 2 }": "threw 2",
+            };
+            const kinds = [
+                [derived, body => `new (class extends Object { constructor() { ${body} } })()`],
+                [derived, body => `new (class extends (class {}) { constructor() { ${body} } })()`],
+                [derived, body => `new (class extends (function () {}) { constructor() { ${body} } })()`],
+                [derived, body => `Reflect.construct(class extends Object { constructor() { ${body} } }, [])`],
+                [derived, body => `Reflect.construct(class extends Object { constructor() { ${body} } }, [], Object)`],
+                [base, body => `new (class { constructor() { ${body} } })()`],
+                [base, body => `new (function () { ${body} })()`],
+                [base, body => `Reflect.construct(function () { ${body} }, [], class extends Object {})`],
+            ];
+            const wrong = [];
+            let count = 0;
+            for (const [bodies, make] of kinds)
+                for (const [body, wanted] of Object.entries(bodies)) {
+                    count += 1;
+                    let got;
+                    try {
+                        const made = new Function(`return ${make(body)}`)();
+                        got = made === Object(made) ? Object.keys(made).join() : `returned ${String(made)}`;
+                    } catch (e) { got = e.name ?? `threw ${e}` }
+                    if (got !== wanted) wrong.push(`${make(body)}: ${got}`);
+                }
+        "#}),
+        TestAction::assert_eq("wrong.join('; ')", js_str!("")),
+        TestAction::assert_eq("count", 5 * 21 + 3 * 8),
+    ]);
+}
