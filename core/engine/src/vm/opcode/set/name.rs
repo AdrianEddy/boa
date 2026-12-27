@@ -1,40 +1,51 @@
 use boa_ast::scope::{BindingLocator, BindingLocatorScope};
 
 use crate::{
-    Context, JsError, JsExpect, JsNativeError, JsResult, JsValue,
+    Context, JsExpect, JsNativeError, JsResult, JsValue,
     environments::Environment,
     vm::opcode::{IndexOperand, Operation, RegisterOperand},
 };
 
-/// `ThrowMutateImmutable` implements the Opcode Operation for `Opcode::ThrowMutateImmutable`
+/// `SetConstantName` implements the Opcode Operation for `Opcode::SetConstantName`
 ///
 /// Operation:
-///  - Throws an error because the binding access is illegal.
+///  - Write to a name that is a constant, unless something else has the name at run time.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct ThrowMutateImmutable;
+pub(crate) struct SetConstantName;
 
-impl ThrowMutateImmutable {
+impl SetConstantName {
     #[inline(always)]
-    pub(crate) fn operation(index: IndexOperand, context: &mut Context) -> JsError {
-        let name = context
-            .vm
-            .frame()
-            .code_block()
-            .constant_string(index.into());
+    pub(crate) fn operation(
+        (value, index, throws): (RegisterOperand, IndexOperand, IndexOperand),
+        context: &mut Context,
+    ) -> JsResult<()> {
+        let code_block = context.vm.frame().code_block();
+        let constant = code_block.bindings[usize::from(index)].clone();
+        let strict = code_block.strict();
+        let mut binding_locator = constant.clone();
 
-        JsNativeError::typ()
-            .with_message(format!(
-                "cannot mutate an immutable binding '{}'",
-                name.to_std_string_escaped()
-            ))
-            .into()
+        context.find_runtime_binding(&mut binding_locator)?;
+
+        if binding_locator != constant {
+            let value = context.vm.get_register(value.into()).clone();
+            return assign(&binding_locator, value, strict, context);
+        }
+        if strict || u32::from(throws) != 0 {
+            return Err(JsNativeError::typ()
+                .with_message(format!(
+                    "cannot mutate an immutable binding '{}'",
+                    constant.name().to_std_string_escaped()
+                ))
+                .into());
+        }
+        Ok(())
     }
 }
 
-impl Operation for ThrowMutateImmutable {
-    const NAME: &'static str = "ThrowMutateImmutable";
-    const INSTRUCTION: &'static str = "INST - ThrowMutateImmutable";
-    const COST: u8 = 2;
+impl Operation for SetConstantName {
+    const NAME: &'static str = "SetConstantName";
+    const INSTRUCTION: &'static str = "INST - SetConstantName";
+    const COST: u8 = 4;
 }
 
 /// `SetName` implements the Opcode Operation for `Opcode::SetName`

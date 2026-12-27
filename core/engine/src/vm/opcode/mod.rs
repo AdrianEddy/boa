@@ -1034,11 +1034,16 @@ generate_opcodes! {
     ///   - Input: src
     PutLexicalValue { src: RegisterOperand, binding_index: IndexOperand },
 
-    /// Throws an error because the binding access is illegal.
+    /// Write to a name that is a constant, unless something else has the name at run time.
+    ///
+    /// The write to the constant is a `TypeError` if `throws` isn't zero, and in strict code. Otherwise it is ignored.
     ///
     /// - Operands:
-    ///   -index: `IndexOperand`
-    ThrowMutateImmutable { index: IndexOperand },
+    ///   - binding_index: `IndexOperand`
+    ///   - throws: `IndexOperand`
+    /// - Registers:
+    ///   - Input: src
+    SetConstantName { src: RegisterOperand, binding_index: IndexOperand, throws: IndexOperand },
 
     /// Get i-th argument of the current frame.
     ///

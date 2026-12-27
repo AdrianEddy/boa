@@ -473,3 +473,81 @@ fn a_function_expression_keeps_its_name_for_the_evals_inside() {
         );
     }
 }
+
+/// A constant outside doesn't stand in the way of a write to what hides it: an object of a `with`, or a `var` of a direct `eval`.
+#[test]
+fn a_write_to_what_hides_a_constant() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            // Each writes to `x`, which is 1 where the write goes, and says what `x` is then.
+            const writes = {
+                "x = 2": 2, "x += 2": 3, "x -= 2": -1, "x++": 2, "++x": 2, "x--": 0, "(x) = 2": 2, "x &&= 2": 2, "x ||= 2": 1, "x ??= 2": 1,
+                "[x] = [2]": 2, "[...x] = [2]": "2", "({ x } = { x: 2 })": 2, "({ a: x = 2 } = {})": 2, "({ ...x } = { a: 2 })": "[object Object]",
+                "for (x of [2]);": 2, "for (x in { k: 1 });": "k", "for ([x] of [[2]]);": 2,
+                "(() => { x = 2 })()": 2, "(() => { x++ })()": 2, "eval('x = 2')": 2, "{ let y = 1; x = 2 }": 2, "x = x + 1": 2,
+            };
+            // How something hides the constant, and what the constant is afterwards.
+            const places = {
+                "with": w => `const o = { x: 1 }; with (o) { ${w} } return [o.x, x]`,
+                "with a function": w => `const o = { x: 1 }; (function () { with (o) { ${w} } })(); return [o.x, x]`,
+                "a function in a with": w => `const o = { x: 1 }; with (o) (function () { ${w} })(); return [o.x, x]`,
+                "two withs": w => `const o = { x: 1 }; with (o) with ({}) { ${w} } return [o.x, x]`,
+                "a proxy": w => `const o = { x: 1 }; with (new Proxy(o, {})) { ${w} } return [o.x, x]`,
+                "an eval": w => `let seen; (function () { eval("var x = 1"); ${w}; seen = x })(); return [seen, x]`,
+            };
+            const constants = {
+                "const": code => [`const x = 0; ${code}`, 0],
+                "a const in a block": code => [`{ const x = 0; { ${code} } }`, 0],
+                "a function's name": code => [`return (function x() { ${code} })()`, "function"],
+            };
+            const wrong = [];
+            let count = 0;
+            for (const [write, wanted] of Object.entries(writes))
+                for (const [place, inside] of Object.entries(places))
+                    for (const [constant, around] of Object.entries(constants)) {
+                        const [code, kept] = around(inside(write));
+                        count += 1;
+                        let got;
+                        try {
+                            const [hidden, outside] = new Function(code)();
+                            got = `${hidden} ${typeof outside === "function" ? "function" : outside}`;
+                        } catch (e) { got = e }
+                        if (got !== `${wanted} ${kept}`) wrong.push(`${constant}, ${place}, ${write}: ${got}`);
+                    }
+        "#}),
+        TestAction::assert_eq("wrong.join('; ')", js_str!("")),
+        TestAction::assert_eq("count", 23 * 6 * 3),
+        TestAction::run(indoc! {r#"
+            const rows = [
+                // Nothing hides the constant, so it is refused as ever, once the right side has run.
+                ["const x = 0; with ({}) x = 2", "TypeError"],
+                ["const x = 0; with ({}) for (x of [2]);", "TypeError"],
+                ["const x = 0; with ({ x: 1, [Symbol.unscopables]: { x: true } }) x = 2", "TypeError"],
+                ["const o = { x: 1 }; with (o) { const x = 0; try { x = 2 } catch (e) { return e.name + o.x } }", "TypeError1"],
+                ["const x = 0; let ran = 0; try { with ({}) x = (ran = 1) } catch (e) { return e.name + ran }", "TypeError1"],
+                ["const x = 0; let closed = 0; const it = { [Symbol.iterator]: () => ({ next: () => ({ value: 1 }), return() { closed++; return {} } }) }; try { with ({}) for (x of it); } catch (e) { return e.name + closed }", "TypeError1"],
+                ["const x = 1; with ({}) x ||= 2; return x", 1],
+                ["const x = 0; (() => { x = 2 })()", "TypeError"],
+                // A function's own name ignores the write, and strict code doesn't.
+                ["return (function f() { f = 2; return typeof f })()", "function"],
+                ["return (function f() { with ({}) f = 2; return typeof f })()", "function"],
+                ["return (function f() { 'use strict'; f = 2 })()", "TypeError"],
+                ["return (function f() { (function () { 'use strict'; f = 2 })() })()", "TypeError"],
+                // The object decides how it is written.
+                ["const x = 0; let got; const o = { set x(value) { got = value } }; with (o) x = 2; return got", 2],
+                ["const x = 0, o = Object.freeze({ x: 1 }); with (o) x = 2; return o.x", 1],
+                ["const x = 0, o = Object.freeze({ x: 1 }); with (o) (() => { 'use strict'; x = 2 })()", "TypeError"],
+                ["const x = 0, o = { x: 1 }; with (o) return (x = 2) + (x += 1) + x++ + ++x", 13],
+            ];
+            const run = code => { try { return new Function(code)() } catch (e) { return e.name } };
+            const other = rows.filter(([code, wanted]) => run(code) !== wanted).map(([code]) => `${code}: ${run(code)}`);
+        "#}),
+        TestAction::assert_eq("other.join('; ')", js_str!("")),
+        TestAction::assert_eq("rows.length", 16),
+        // The same for a constant of a script.
+        TestAction::run(
+            "const constant = 0, object = { constant: 1 }; with (object) constant = 2;",
+        ),
+        TestAction::assert_eq("[object.constant, constant].join()", js_str!("2,0")),
+    ]);
+}

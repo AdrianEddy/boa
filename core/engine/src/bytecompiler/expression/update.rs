@@ -2,12 +2,9 @@ use crate::{
     bytecompiler::{Access, BindingAccessOpcode, BindingKind, ByteCompiler, Register, ToJsString},
     object::ReadForChange,
 };
-use boa_ast::{
-    expression::{
-        access::{PropertyAccess, PropertyAccessField},
-        operator::{Update, update::UpdateOp},
-    },
-    scope::BindingLocatorError,
+use boa_ast::expression::{
+    access::{PropertyAccess, PropertyAccessField},
+    operator::{Update, update::UpdateOp},
 };
 
 impl ByteCompiler<'_> {
@@ -43,7 +40,7 @@ impl ByteCompiler<'_> {
                 // `Inc` writes the number that the old value was to its source: `x++` is worth `4` where `x` is
                 // `"4"`. With the result unused it is Inc(local, local): the new value is written last.
                 //
-                // Skip for const bindings — they must fall through to emit ThrowMutateImmutable.
+                // Skip for const bindings — `emit_write` refuses the write to them.
                 if is_lexical
                     && compiler
                         .lexical_scope
@@ -101,21 +98,7 @@ impl ByteCompiler<'_> {
                 }
 
                 if is_lexical {
-                    match compiler.lexical_scope.set_mutable_binding(name.clone()) {
-                        Ok(binding) => {
-                            let index = compiler.insert_binding(binding);
-                            compiler.emit_binding_access(
-                                BindingAccessOpcode::SetName,
-                                &index,
-                                &value,
-                            );
-                        }
-                        Err(BindingLocatorError::MutateImmutable) => {
-                            let index = compiler.get_or_insert_string(name);
-                            compiler.bytecode.emit_throw_mutate_immutable(index.into());
-                        }
-                        Err(BindingLocatorError::Silent) => {}
-                    }
+                    compiler.emit_write(BindingAccessOpcode::SetName, &name, &value);
                 } else {
                     compiler.emit_binding_access(
                         BindingAccessOpcode::SetNameByLocator,

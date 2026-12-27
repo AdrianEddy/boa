@@ -641,8 +641,12 @@ impl CodeBlock {
             } => {
                 format!("object:{object}, proto:{proto}, value:{value}, name_index:{name_index}")
             }
-            Instruction::ThrowMutateImmutable { index } => {
-                format!("index:{index}")
+            Instruction::SetConstantName {
+                src,
+                binding_index,
+                throws,
+            } => {
+                format!("src:{src}, binding_index:{binding_index}, throws:{throws}")
             }
             Instruction::DeletePropertyByName { object, name_index }
             | Instruction::GetMethod { object, name_index } => {

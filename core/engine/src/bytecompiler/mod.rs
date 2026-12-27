@@ -842,34 +842,52 @@ impl<'ctx> ByteCompiler<'ctx> {
                     self.emit_binding_access(BindingAccessOpcode::DefVar, &index, value);
                 }
             }
-            BindingOpcode::InitVar => match self.lexical_scope.set_mutable_binding(name.clone()) {
-                Ok(binding) => {
-                    let index = self.insert_binding(binding);
-                    self.emit_binding_access(BindingAccessOpcode::DefInitVar, &index, value);
-                }
-                Err(BindingLocatorError::MutateImmutable) => {
-                    let index = self.get_or_insert_string(name);
-                    self.bytecode.emit_throw_mutate_immutable(index.into());
-                }
-                Err(BindingLocatorError::Silent) => {}
-            },
+            BindingOpcode::InitVar => {
+                self.emit_write(BindingAccessOpcode::DefInitVar, &name, value);
+            }
             BindingOpcode::InitLexical => {
                 let binding = self.lexical_scope.get_identifier_reference(name);
                 let index = self.insert_binding(binding);
                 self.emit_binding_access(BindingAccessOpcode::PutLexicalValue, &index, value);
             }
-            BindingOpcode::SetName => match self.lexical_scope.set_mutable_binding(name.clone()) {
-                Ok(binding) => {
-                    let index = self.insert_binding(binding);
-                    self.emit_binding_access(BindingAccessOpcode::SetName, &index, value);
-                }
-                Err(BindingLocatorError::MutateImmutable) => {
-                    let index = self.get_or_insert_string(name);
-                    self.bytecode.emit_throw_mutate_immutable(index.into());
-                }
-                Err(BindingLocatorError::Silent) => {}
-            },
+            BindingOpcode::SetName => self.emit_write(BindingAccessOpcode::SetName, &name, value),
         }
+    }
+
+    /// Writes to a name with this opcode, or refuses the write if the name is a constant.
+    pub(crate) fn emit_write(
+        &mut self,
+        opcode: BindingAccessOpcode,
+        name: &JsString,
+        value: &Register,
+    ) {
+        let throws = match self.lexical_scope.set_mutable_binding(name.clone()) {
+            Ok(binding) => {
+                let index = self.insert_binding(binding);
+                self.emit_binding_access(opcode, &index, value);
+                return;
+            }
+            Err(BindingLocatorError::MutateImmutable) => true,
+            Err(BindingLocatorError::Silent) => false,
+        };
+
+        // An object of a `with`, or a variable that a direct `eval` makes, can hide the constant, which only shows when the code
+        // runs. Neither hides a binding that is in a register.
+        let binding = self.lexical_scope.get_identifier_reference(name.clone());
+        match self.get_binding(&binding) {
+            BindingKind::Global(index) | BindingKind::Stack(index) => self
+                .bytecode
+                .emit_set_constant_name(value.variable(), index.into(), u32::from(throws).into()),
+            BindingKind::Local(_) if throws => self.emit_mutate_immutable_error(name),
+            BindingKind::Local(_) => {}
+        }
+    }
+
+    fn emit_mutate_immutable_error(&mut self, name: &JsString) {
+        self.emit_type_error(&format!(
+            "cannot mutate an immutable binding '{}'",
+            name.to_std_string_escaped()
+        ));
     }
 
     fn next_opcode_location(&mut self) -> Address {
@@ -1626,17 +1644,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                 let value = expr_fn(self);
 
                 if is_lexical {
-                    match self.lexical_scope.set_mutable_binding(name.clone()) {
-                        Ok(binding) => {
-                            let index = self.insert_binding(binding);
-                            self.emit_binding_access(BindingAccessOpcode::SetName, &index, value);
-                        }
-                        Err(BindingLocatorError::MutateImmutable) => {
-                            let index = self.get_or_insert_string(name);
-                            self.bytecode.emit_throw_mutate_immutable(index.into());
-                        }
-                        Err(BindingLocatorError::Silent) => {}
-                    }
+                    self.emit_write(BindingAccessOpcode::SetName, &name, value);
                 } else {
                     self.emit_binding_access(BindingAccessOpcode::SetNameByLocator, &index, value);
                 }
@@ -2511,8 +2519,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                             self.emit_binding_access(BindingAccessOpcode::SetName, &index, &value);
                         }
                         Err(BindingLocatorError::MutateImmutable) => {
-                            let index = self.get_or_insert_string(name);
-                            self.bytecode.emit_throw_mutate_immutable(index.into());
+                            self.emit_mutate_immutable_error(&name);
                         }
                         Err(BindingLocatorError::Silent) => {}
                     }
