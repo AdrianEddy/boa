@@ -172,47 +172,34 @@ impl ConstantFolding {
         // truthy             && call() --> call()
         // non-null/undefined ?? call() --> non-null/undefined
         if let BinaryOp::Logical(op) = binary.op() {
-            let expr = match op {
-                LogicalOp::And => {
-                    if lhs.to_boolean() {
-                        std::mem::replace(
-                            binary.rhs_mut(),
-                            Literal::new(LiteralKind::Undefined, span).into(),
-                        )
-                    } else {
-                        std::mem::replace(
-                            binary.lhs_mut(),
-                            Literal::new(LiteralKind::Undefined, span).into(),
-                        )
-                    }
-                }
-                LogicalOp::Or => {
-                    if lhs.to_boolean() {
-                        std::mem::replace(
-                            binary.lhs_mut(),
-                            Literal::new(LiteralKind::Undefined, span).into(),
-                        )
-                    } else {
-                        std::mem::replace(
-                            binary.rhs_mut(),
-                            Literal::new(LiteralKind::Undefined, span).into(),
-                        )
-                    }
-                }
-                LogicalOp::Coalesce => {
-                    if lhs.is_null_or_undefined() {
-                        std::mem::replace(
-                            binary.rhs_mut(),
-                            Literal::new(LiteralKind::Undefined, span).into(),
-                        )
-                    } else {
-                        std::mem::replace(
-                            binary.lhs_mut(),
-                            Literal::new(LiteralKind::Undefined, span).into(),
-                        )
-                    }
-                }
+            let takes_rhs = match op {
+                LogicalOp::And => lhs.to_boolean(),
+                LogicalOp::Or => !lhs.to_boolean(),
+                LogicalOp::Coalesce => lhs.is_null_or_undefined(),
             };
+            // The value of a name or of a property isn't the same as the name or the property itself, which tells a call its
+            // `this`, makes one of `eval` a direct one, and is what `delete` and `typeof` ask for. A function without a name gets
+            // that of the property that it defines, and one that comes out of a choice doesn't.
+            let rhs = binary.rhs();
+            if takes_rhs
+                && (rhs.is_anonymous_function_definition()
+                    || matches!(
+                        rhs.flatten(),
+                        Expression::Identifier(_)
+                            | Expression::PropertyAccess(_)
+                            | Expression::Optional(_)
+                    ))
+            {
+                return PassAction::Keep;
+            }
+            let expr = std::mem::replace(
+                if takes_rhs {
+                    binary.rhs_mut()
+                } else {
+                    binary.lhs_mut()
+                },
+                Literal::new(LiteralKind::Undefined, span).into(),
+            );
             return PassAction::Replace(expr);
         }
 

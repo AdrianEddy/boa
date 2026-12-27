@@ -1436,3 +1436,49 @@ fn a_variable_is_read_where_it_stands() {
         TestAction::assert_eq("wrong.join('; ')", js_str!("")),
     ]);
 }
+
+/// `1 && value` is the value, not the name or the property that it comes from, also where the constant makes the choice early.
+#[test]
+fn a_constant_choice_gives_a_value() {
+    run_test_actions([
+        TestAction::assert_eq(
+            "(() => { const o = { f() { 'use strict'; return this === o } }; return [(1 && o.f)(), (0 || o.f)(), (null ?? o.f)(), (1 && o['f'])(), (1 && (o.f))(), (1 && o?.f)(), (1 && o.f)?.()].join() })()",
+            js_str!("false,false,false,false,false,false,false"),
+        ),
+        TestAction::assert_eq(
+            "(() => { const o = { f() { return this === o } }; with (o) return [(1 && f)(), (0 || f)(), f()].join() })()",
+            js_str!("false,false,true"),
+        ),
+        TestAction::assert_eq(
+            "(() => { let name = 1; return [(1 && eval)('typeof name'), (0 || eval)('typeof name'), (null ?? (eval))('typeof name'), eval('typeof name')].join() })()",
+            js_str!("undefined,undefined,undefined,number"),
+        ),
+        TestAction::assert_eq(
+            "{ let x = 1; eval(); (function Map() { return (1 && eval)('typeof Map') })() }",
+            js_str!("function"),
+        ),
+        TestAction::assert_eq(
+            "[() => typeof (1 && nothing), () => typeof (0 || nothing), () => typeof (null ?? nothing), () => typeof (nothing)].map(f => { try { return f() } catch (e) { return e.name } }).join()",
+            js_str!("ReferenceError,ReferenceError,ReferenceError,undefined"),
+        ),
+        TestAction::assert_eq(
+            "(() => { const o = { f: 1 }; return [delete (1 && o.f), 'f' in o, delete (0 || o.f), 'f' in o, delete (o.f), 'f' in o].join() })()",
+            js_str!("true,true,true,true,true,false"),
+        ),
+        // To delete a private property is a SyntaxError and `super.x` a ReferenceError, but not to delete their values.
+        TestAction::assert_eq(
+            "[new (class { #x; y = delete (1 && this.#x) })().y, new (class { #x; y = delete (1 && this?.#x) })().y, ({ m() { return delete (0 || super.x) } }).m()].join()",
+            js_str!("true,true,true"),
+        ),
+        TestAction::assert_eq(
+            "[({ ['x']: 1 && function () {} }).x, ({ ['x']: 0 || (() => {}) }).x, ({ ['x']: null ?? class {} }).x, ({ ['x']: 1 && (function () {}) }).x,
+              new (class { x = 1 && (() => {}) })().x, (class { static ['x'] = 0 || class {} }).x, ({ ['x']: 1 && function y() {} }).x, ({ ['x']: (function () {}) }).x
+             ].map(f => `[${f.name}]`).join()",
+            js_str!("[],[],[],[],[],[],[y],[x]"),
+        ),
+        TestAction::assert_eq(
+            "[1 && 2, 0 && 2, 0 || 2, 1 || 2, null ?? 2, 1 ?? 2, (1 && (() => 3))(), 1 && [4][0]].join()",
+            js_str!("2,0,2,1,2,1,3,4"),
+        ),
+    ]);
+}
