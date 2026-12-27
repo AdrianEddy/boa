@@ -153,6 +153,18 @@ impl Proxy {
         }
     }
 
+    /// Get a reference to the proxy's target object, its `[[ProxyTarget]]`.
+    ///
+    /// Returns `None` if the proxy was revoked. No trap of the proxy's handler runs, so
+    /// a script can't observe that the host asks.
+    #[must_use]
+    pub const fn target(&self) -> Option<&JsObject> {
+        match &self.data {
+            Some((target, _)) => Some(target),
+            None => None,
+        }
+    }
+
     /// This is an internal method only built for usage in the proxy internal methods.
     ///
     /// It returns the (target, handler) of the proxy.

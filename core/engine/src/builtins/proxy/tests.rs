@@ -1,4 +1,5 @@
-use crate::{JsNativeErrorKind, TestAction, run_test_actions};
+use super::Proxy;
+use crate::{Context, JsNativeErrorKind, JsObject, JsString, Source, TestAction, run_test_actions};
 use indoc::indoc;
 
 #[test]
@@ -208,4 +209,60 @@ fn proxy_ownkeys_non_extensible_invariant() {
         JsNativeErrorKind::Type,
         "Proxy trap failed to return all configurable property keys",
     )]);
+}
+
+/// The host reads a proxy's target without running a trap.
+#[test]
+fn target_of_a_proxy() {
+    fn target(name: &str, context: &mut Context) -> Option<JsObject> {
+        let proxy = context
+            .global_object()
+            .get(JsString::from(name), context)
+            .unwrap();
+        let proxy = proxy.as_object().unwrap();
+        proxy.downcast_ref::<Proxy>().unwrap().target().cloned()
+    }
+
+    let context = &mut Context::default();
+    context
+        .eval(Source::from_bytes(
+            r#"
+            var asked = 0;
+            const count = (trap) => (...args) => { asked++; return Reflect[trap](...args); };
+            const handler = {};
+            for (const trap of Object.getOwnPropertyNames(Reflect)) handler[trap] = count(trap);
+            var object = { x: 7 };
+            var call = function () { return 1; };
+            var plain = new Proxy(object, handler);
+            var outer = new Proxy(plain, handler);
+            var callable = new Proxy(call, handler);
+            const { proxy, revoke } = Proxy.revocable(object, handler);
+            var revoked = proxy;
+            revoke();
+            "#,
+        ))
+        .unwrap();
+
+    for (proxy, expected) in [
+        ("plain", "object"),
+        ("outer", "plain"),
+        ("callable", "call"),
+    ] {
+        let expected = context
+            .global_object()
+            .get(JsString::from(expected), context)
+            .unwrap();
+        let target = target(proxy, context).unwrap();
+        assert!(
+            JsObject::equals(&target, &expected.as_object().unwrap()),
+            "{proxy}"
+        );
+    }
+    assert!(target("revoked", context).is_none());
+
+    let asked = context
+        .global_object()
+        .get(JsString::from("asked"), context)
+        .unwrap();
+    assert_eq!(asked.as_number(), Some(0.0), "no trap ran");
 }
