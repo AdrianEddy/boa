@@ -523,6 +523,78 @@ fn tagged_template() {
 }
 
 #[test]
+fn the_this_of_a_tag() {
+    let mut actions = vec![TestAction::run(indoc! {r#"
+        function own() { "use strict"; return this; }
+        class Base {
+            method() { "use strict"; return this; }
+            get got() { const it = this; return function () { "use strict"; return this === it && this; }; }
+        }
+        class Tags extends Base {
+            #own() { return this; }
+            get self() { return this; }
+            get direct() {
+                return [
+                    super.method`x`, (super.method)`x`, super["method"]`x`, super.got`x`,
+                    this.#own`x`, (this.#own)`x`, (this?.#own)`x`, (this?.self.#own)`x`,
+                ];
+            }
+        }
+        const tags = new Tags();
+        const outer = { sub: tags, own, get() { return own; } };
+    "#})];
+    for tag in [
+        "tags.method`x`",
+        "(tags.method)`x`",
+        "((tags['method']))`x`",
+        "(tags?.method)`x`",
+        "((tags)?.['method'])`x`",
+        "(outer?.sub.method)`x`",
+        "(outer.sub?.method)`x`",
+        "((outer?.sub)?.method)`x`",
+    ] {
+        actions.push(TestAction::assert(format!("{tag} === tags")));
+    }
+    actions.extend([
+        TestAction::assert("tags.direct.length === 8 && tags.direct.every(it => it === tags)"),
+        TestAction::assert("(outer?.own)`x` === outer"),
+        TestAction::assert("(outer?.get())`x` === undefined"),
+        TestAction::assert(
+            "let n = 0; try { (null?.method)`${n = 1}` } catch (e) { n += e instanceof TypeError } n === 2",
+        ),
+        TestAction::assert("(0, tags.method)`x` === undefined"),
+        TestAction::assert("(method => method`x`)(tags.method) === undefined"),
+        TestAction::assert("(function () { with (tags) return method`x` === tags && (method)`x` === tags })()"),
+        TestAction::assert("(function () { with (tags) return own`x` === undefined })()"),
+        // The names of a function in there, and of a block, are no properties.
+        TestAction::assert("(function () { with (outer) return (() => own`x` === outer)() })()"),
+        TestAction::assert(
+            "(function () { with (outer) return (() => { const f = own; return f`x` === undefined })() })()",
+        ),
+        TestAction::assert("(function () { with (outer) return (p => p`x` === undefined)(own) })()"),
+        TestAction::assert(
+            "(function () { with (outer) { const get = own; return get`x` === undefined } })()",
+        ),
+        // A name is looked up as for a call.
+        TestAction::assert(indoc! {r#"
+            (function () {
+                let asked = [];
+                const noting = new Proxy(tags, {
+                    has(target, key) { asked.push("has " + String(key)); return key in target; },
+                    get(target, key) { asked.push("get " + String(key)); return target[key]; },
+                });
+                const as_a_tag = (function () { with (noting) return method`x` === noting; })();
+                const for_a_tag = asked.join();
+                asked = [];
+                const as_a_call = (function () { with (noting) return method() === noting; })();
+                return as_a_tag && as_a_call && for_a_tag.includes("get method") && for_a_tag === asked.join();
+            })()
+        "#}),
+    ]);
+    run_test_actions(actions);
+}
+
+#[test]
 fn template_literal() {
     run_test_actions([TestAction::assert_eq(
         indoc! {r#"

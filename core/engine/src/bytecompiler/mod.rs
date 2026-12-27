@@ -2656,6 +2656,18 @@ impl<'ctx> ByteCompiler<'ctx> {
         dst
     }
 
+    /// The `this` of a function that is called by its name inside a `with` statement.
+    fn emit_this_for_name_in_with(&mut self, name: Identifier, this: &Register) {
+        let name = self.resolve_identifier_expect(name);
+        let binding = self.lexical_scope.get_identifier_reference(name);
+        let index = match self.get_binding(&binding) {
+            BindingKind::Global(index) | BindingKind::Stack(index) => index,
+            BindingKind::Local(_) => unreachable!("with binding cannot be local"),
+        };
+        self.bytecode
+            .emit_this_for_object_environment_name(this.variable(), index.into());
+    }
+
     fn call(&mut self, callable: Callable<'_>, dst: CallResultDest<'_>) {
         #[derive(PartialEq)]
         enum CallKind {
@@ -2695,18 +2707,8 @@ impl<'ctx> ByteCompiler<'ctx> {
                     }
 
                     if self.in_with {
-                        let name = self.resolve_identifier_expect(*ident);
-                        let binding = self.lexical_scope.get_identifier_reference(name);
-                        let index = self.get_binding(&binding);
-                        let index = match index {
-                            BindingKind::Global(index) | BindingKind::Stack(index) => index,
-                            BindingKind::Local(_) => {
-                                unreachable!("with binding cannot be local")
-                            }
-                        };
                         let value = self.register_allocator.alloc();
-                        self.bytecode
-                            .emit_this_for_object_environment_name(value.variable(), index.into());
+                        self.emit_this_for_name_in_with(*ident, &value);
                         self.push_from_register(&value);
                         self.register_allocator.dealloc(value);
                     } else {
