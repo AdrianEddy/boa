@@ -76,21 +76,27 @@ impl ByteCompiler<'_> {
                         }
                         AssignmentRestPropertyAccess { access } => {
                             let value = self.register_allocator.alloc();
-                            self.bytecode.emit_store_empty_object(value.variable());
-                            let mut excluded_keys =
-                                ThinVec::with_capacity(excluded_keys_registers.len());
-                            for r in &excluded_keys_registers {
-                                excluded_keys.push(r.variable());
-                            }
-                            self.bytecode.emit_copy_data_properties(
-                                value.variable(),
-                                object.variable(),
-                                excluded_keys,
+                            // The target is worked out before anything is copied.
+                            self.access_set(
+                                Access::Property { access },
+                                |compiler: &mut ByteCompiler<'_>| {
+                                    compiler.bytecode.emit_store_empty_object(value.variable());
+                                    let mut excluded_keys =
+                                        ThinVec::with_capacity(excluded_keys_registers.len());
+                                    for r in &excluded_keys_registers {
+                                        excluded_keys.push(r.variable());
+                                    }
+                                    compiler.bytecode.emit_copy_data_properties(
+                                        value.variable(),
+                                        object.variable(),
+                                        excluded_keys,
+                                    );
+                                    &value
+                                },
                             );
                             while let Some(r) = excluded_keys_registers.pop() {
                                 self.register_allocator.dealloc(r);
                             }
-                            self.access_set(Access::Property { access }, |_| &value);
                             self.register_allocator.dealloc(value);
                         }
                         AssignmentPropertyAccess {

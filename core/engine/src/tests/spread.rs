@@ -94,6 +94,43 @@ fn object_rest_into_a_name_or_a_property() {
     ]);
 }
 
+/// A property that takes the rest of an object is worked out before the source is copied, as every other target of a pattern is.
+#[test]
+fn object_rest_works_out_its_property_before_the_copy() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            const targets = {
+                "at('object').r": o => o.r, "at('object')[at('key')]": o => o.key, "(at('object').r)": o => o.r, "(at('object')[at('key')])": o => o.key,
+                "at('object').list[at('key')]": o => o.list.key,
+            };
+            // What stands in front of the rest, its own steps, and the keys that are left for the rest.
+            const elements = { "": [[], ["a", "b"]], "a, ": [["read a"], ["b"]], "[at('b')]: a, ": [["b", "read b"], ["a"]] };
+            const wrong = [];
+            let count = 0;
+            for (const [target, read] of Object.entries(targets))
+                for (const [element, [first, rest]] of Object.entries(elements)) {
+                    const steps = [], o = { list: {} };
+                    const source = new Proxy({ a: 1, b: 2 }, {
+                        get(t, key) { steps.push(`read ${key}`); return t[key] },
+                        getOwnPropertyDescriptor(t, key) { steps.push(`copy ${key}`); return Reflect.getOwnPropertyDescriptor(t, key) },
+                    });
+                    const at = name => { steps.push(name); return name === "object" ? o : name };
+                    new Function("at", "source", `let a; ({ ${element}...${target} } = source)`)(at, source);
+                    const place = target.includes("key") ? ["object", "key"] : ["object"];
+                    const copy = rest.flatMap(key => [`copy ${key}`, `read ${key}`]);
+                    count += 1;
+                    if (steps.join() !== [...first, ...place, ...copy].join() || Object.keys(read(o)).join() !== rest.join()) wrong.push(`...${target} behind '${element}': ${steps}`);
+                }
+        "#}),
+        TestAction::assert_eq("wrong.join('; ')", js_str!("")),
+        TestAction::assert_eq("count", 5 * 3),
+        TestAction::assert_eq(
+            "(() => { const a = {}; ({ ...a[a.x = 0] } = a); return JSON.stringify(a) })()",
+            js_str!(r#"{"0":{"x":0},"x":0}"#),
+        ),
+    ]);
+}
+
 /// What looks like a pattern and isn't one is an early error, and what stands beside it is still taken.
 #[test]
 fn literals_that_are_no_patterns() {
