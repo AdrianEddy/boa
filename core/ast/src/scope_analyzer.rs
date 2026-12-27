@@ -283,6 +283,7 @@ impl<'ast> VisitorMut<'ast> for BindingEscapeAnalyzer<'_> {
             &mut node.parameters,
             &mut node.body,
             &mut node.scopes,
+            None,
             node.contains_direct_eval,
         )
     }
@@ -295,6 +296,7 @@ impl<'ast> VisitorMut<'ast> for BindingEscapeAnalyzer<'_> {
             &mut node.parameters,
             &mut node.body,
             &mut node.scopes,
+            None,
             node.contains_direct_eval,
         )
     }
@@ -307,6 +309,7 @@ impl<'ast> VisitorMut<'ast> for BindingEscapeAnalyzer<'_> {
             &mut node.parameters,
             &mut node.body,
             &mut node.scopes,
+            None,
             node.contains_direct_eval,
         )
     }
@@ -319,6 +322,7 @@ impl<'ast> VisitorMut<'ast> for BindingEscapeAnalyzer<'_> {
             &mut node.parameters,
             &mut node.body,
             &mut node.scopes,
+            None,
             node.contains_direct_eval,
         )
     }
@@ -331,6 +335,7 @@ impl<'ast> VisitorMut<'ast> for BindingEscapeAnalyzer<'_> {
             &mut node.parameters,
             &mut node.body,
             &mut node.scopes,
+            node.name_scope.as_ref(),
             node.contains_direct_eval,
         )
     }
@@ -343,6 +348,7 @@ impl<'ast> VisitorMut<'ast> for BindingEscapeAnalyzer<'_> {
             &mut node.parameters,
             &mut node.body,
             &mut node.scopes,
+            node.name_scope.as_ref(),
             node.contains_direct_eval,
         )
     }
@@ -355,6 +361,7 @@ impl<'ast> VisitorMut<'ast> for BindingEscapeAnalyzer<'_> {
             &mut node.parameters,
             &mut node.body,
             &mut node.scopes,
+            node.name_scope.as_ref(),
             node.contains_direct_eval,
         )
     }
@@ -367,6 +374,7 @@ impl<'ast> VisitorMut<'ast> for BindingEscapeAnalyzer<'_> {
             &mut node.parameters,
             &mut node.body,
             &mut node.scopes,
+            node.name_scope.as_ref(),
             node.contains_direct_eval,
         )
     }
@@ -379,6 +387,7 @@ impl<'ast> VisitorMut<'ast> for BindingEscapeAnalyzer<'_> {
             &mut node.parameters,
             &mut node.body,
             &mut node.scopes,
+            None,
             node.contains_direct_eval,
         )
     }
@@ -391,6 +400,7 @@ impl<'ast> VisitorMut<'ast> for BindingEscapeAnalyzer<'_> {
             &mut node.parameters,
             &mut node.body,
             &mut node.scopes,
+            None,
             node.contains_direct_eval,
         )
     }
@@ -456,6 +466,7 @@ impl<'ast> VisitorMut<'ast> for BindingEscapeAnalyzer<'_> {
                     &mut node.parameters,
                     &mut node.body,
                     &mut node.scopes,
+                    None,
                     node.contains_direct_eval,
                 )
             }
@@ -483,6 +494,7 @@ impl<'ast> VisitorMut<'ast> for BindingEscapeAnalyzer<'_> {
                     &mut FormalParameterList::default(),
                     &mut node.body,
                     &mut node.scopes,
+                    None,
                     contains_direct_eval,
                 )
             }
@@ -498,6 +510,7 @@ impl<'ast> VisitorMut<'ast> for BindingEscapeAnalyzer<'_> {
             &mut node.parameters,
             &mut node.body,
             &mut node.scopes,
+            None,
             node.contains_direct_eval,
         )
     }
@@ -560,12 +573,17 @@ impl BindingEscapeAnalyzer<'_> {
         parameters: &mut FormalParameterList,
         body: &mut FunctionBody,
         scopes: &mut FunctionScopes,
+        name_scope: Option<&Scope>,
         contains_direct_eval: bool,
     ) -> ControlFlow<&'static str> {
         let direct_eval_old = self.direct_eval;
         self.direct_eval = contains_direct_eval || self.direct_eval;
         if self.direct_eval {
             scopes.escape_all_bindings();
+        }
+        // Only an `eval` inside the function can see its own name.
+        if contains_direct_eval && let Some(name_scope) = name_scope {
+            name_scope.escape_all_bindings();
         }
         let mut scope = scopes.parameter_scope();
         std::mem::swap(&mut self.scope, &mut scope);

@@ -1,7 +1,10 @@
 use boa_macros::js_str;
 use indoc::indoc;
 
-use crate::{JsNativeErrorKind, TestAction, run_test_actions};
+use crate::{
+    Context, JsNativeErrorKind, Source, TestAction, builtins::function::OrdinaryFunction,
+    run_test_actions,
+};
 
 #[test]
 // https://github.com/boa-dev/boa/issues/2317
@@ -353,4 +356,120 @@ fn direct_eval_sees_the_arguments_object() {
         TestAction::assert_eq("other.join('; ')", js_str!("")),
         TestAction::assert_eq("rows.length", 31),
     ]);
+}
+
+/// The text of a direct `eval` can name the function expression around it, though nothing else there does.
+#[test]
+fn direct_eval_sees_the_name_of_a_function_expression() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            const functions = {
+                "function": b => [`(function f(n, m = @) { ${b} })`, "whole(0)"],
+                "generator": b => [`(function* f(n, m = @) { ${b} })`, "whole(0).next()"],
+                "async function": b => [`(async function f(n, m = @) { ${b} })`, "whole(0)"],
+                "async generator": b => [`(async function* f(n, m = @) { ${b} })`, "whole(0).next()"],
+            };
+            const bodies = {
+                "itself": "got = eval('f')",
+                "arrow": "got = (() => eval('f'))()",
+                "object method": "got = { m() { return eval('f') } }.m()",
+                "class method": "got = new (class { m() { return eval('f') } })().m()",
+                "field": "got = new (class { m = eval('f') })().m",
+                "function in it": "got = (function () { return eval('f') })()",
+                "function with a name in it": "got = (function g() { return eval('f') })()",
+                "block": "{ let x = 1; got = eval('f') }",
+                "loop": "for (let i = 0; i < 1; i++) { got = eval('f') }",
+                "catch": "try { throw 1 } catch (e) { got = eval('f') }",
+                "eval in the text": "got = eval(`eval('f')`)",
+                "called by its name": "if (n) got = whole; else { const next = eval('f(1)'); if (next && next.next) next.next() }",
+                "default": "got = m",
+            };
+            // An `eval` that sees no name of its own finds what stands in the next environment.
+            const places = {
+                "nothing around it": code => code,
+                "a captured name": code => `const other = "other"; const keep = () => other; ${code}`,
+                "a function": code => `return (function (other) { const keep = () => other; ${code} })("other")`,
+                "a block": code => `{ let other = "other"; const keep = () => other; ${code} }`,
+                "another f": code => `const f = "other"; const keep = () => f; { ${code} }`,
+            };
+            const wrong = [];
+            let count = 0;
+            for (const [kind, make] of Object.entries(functions))
+                for (const [where, body] of Object.entries(bodies))
+                    for (const [place, around] of Object.entries(places))
+                        for (const strict of ["", "'use strict'; "]) {
+                            const [text, call] = make(body);
+                            const whole = text.replace("@", where === "default" ? "eval('f')" : "0");
+                            const code = `${strict}${around(`let got = 0; const whole = ${whole}; ${call}; return got === whole ? "right" : typeof got;`)}`;
+                            let got;
+                            try { got = new Function(code)() } catch (e) { got = e.name }
+                            count += 1;
+                            if (got !== "right") wrong.push(`${strict}${kind}, ${where}, ${place}: ${got}`);
+                        }
+        "#}),
+        TestAction::assert_eq("wrong.join('; ')", js_str!("")),
+        TestAction::assert_eq("count", 4 * 13 * 5 * 2),
+        TestAction::run(indoc! {r#"
+            const rows = [
+                ["return (function f(n) { return n ? eval('f(n - 1)') + 1 : 0 })(5)", 5],
+                // A name inside hides it.
+                ["return (function f(f) { return eval('f') })(7)", 7],
+                ["return (function f() { var f; return eval('typeof f') })()", "undefined"],
+                ["return (function f() { let f = 7; return eval('f') })()", 7],
+                ["return (function f() { function f() { return 7 } return eval('f()') })()", 7],
+                ["return (function f() { eval('var f = 7'); return eval('f') })()", 7],
+                // It can't be written.
+                ["return (function f() { eval('f = 7'); return eval('typeof f') })()", "function"],
+                ["return (function f() { 'use strict'; return eval('f = 7') })()", "TypeError"],
+                // It is no name outside.
+                ["(function f() { return eval('f') })(); return typeof f", "undefined"],
+                ["const f = 7; (function f() { return eval('f') })(); return f", 7],
+                ["return (function f() { return (0, eval)('typeof f') })()", "undefined"],
+            ];
+            const run = code => { try { return new Function(code)() } catch (e) { return e.name } };
+            const other = rows.filter(([code, wanted]) => run(code) !== wanted).map(([code]) => `${code}: ${run(code)}`);
+        "#}),
+        TestAction::assert_eq("other.join('; ')", js_str!("")),
+        TestAction::assert_eq("rows.length", 11),
+    ]);
+}
+
+/// An `eval` around a function expression can't see its name, so the function gets no environment for it.
+#[test]
+fn a_function_expression_keeps_its_name_for_the_evals_inside() {
+    let context = &mut Context::default();
+    for (source, kept) in [
+        ("(function g() {})", false),
+        (
+            "(function f() { eval(''); return function g() {} })()",
+            false,
+        ),
+        (
+            "(function f() { eval(''); return function* g() {} })()",
+            false,
+        ),
+        ("(function g() { return eval('g') })", true),
+        ("(function g(a = eval('g')) {})", true),
+        ("(function g() { return () => eval('g') })", true),
+        (
+            "(function g() { return function () { return eval('g') } })",
+            true,
+        ),
+        (
+            "(function g() { return { m() { return eval('g') } } })",
+            true,
+        ),
+        ("(function g() { return class { a = eval('g') } })", true),
+    ] {
+        let function = context.eval(Source::from_bytes(source)).expect(source);
+        let function = function.as_object().expect(source);
+        let function = function
+            .downcast_ref::<OrdinaryFunction>()
+            .expect("a function of a script");
+        assert_eq!(
+            function.codeblock().has_binding_identifier(),
+            kept,
+            "{source}"
+        );
+    }
 }
