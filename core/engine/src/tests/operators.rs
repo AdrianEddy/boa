@@ -358,6 +358,39 @@ fn unary_delete() {
 }
 
 #[test]
+fn delete_this() {
+    let make = |code: &str| {
+        format!("new (class extends Object {{ constructor() {{ {code} }} }})(); 'made'")
+    };
+    let mut actions = vec![TestAction::assert(
+        "delete this && delete (this) && (function () { return delete this })()",
+    )];
+    for early in [
+        "delete this",
+        "delete (this)",
+        "delete (1 && this)",
+        "(() => delete this)()",
+    ] {
+        actions.push(TestAction::assert_native_error(
+            make(&format!("{early}; super()")),
+            JsNativeErrorKind::Reference,
+            "Must call super constructor in derived class before accessing 'this' or returning from derived constructor",
+        ));
+        actions.push(TestAction::assert_eq(
+            make(&format!("super(); {early}")),
+            js_str!("made"),
+        ));
+    }
+    // It is `true`, which a derived constructor can't return.
+    actions.push(TestAction::assert_native_error(
+        make("super(); return delete this"),
+        JsNativeErrorKind::Type,
+        "derived constructor can only return an Object or undefined",
+    ));
+    run_test_actions(actions);
+}
+
+#[test]
 fn delete_behind_a_private_member() {
     let class = |operand: &str| {
         format!(

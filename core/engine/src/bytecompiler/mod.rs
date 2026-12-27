@@ -1714,7 +1714,11 @@ impl<'ctx> ByteCompiler<'ctx> {
                 let index = self.get_binding(&binding);
                 self.emit_binding_access(BindingAccessOpcode::DeleteName, &index, dst);
             }
-            Access::This => self.bytecode.emit_store_true(dst.variable()),
+            Access::This => {
+                // `this` is worked out, which is an error before `super()` has returned.
+                self.bytecode.emit_this(dst.variable());
+                self.bytecode.emit_store_true(dst.variable());
+            }
         }
     }
 
