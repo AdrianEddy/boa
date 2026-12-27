@@ -144,7 +144,10 @@ impl JsObject {
     /// [spec]: https://tc39.es/ecma262/#sec-ordinary-object-internal-methods-and-internal-slots-getprototypeof
     #[track_caller]
     pub(crate) fn __get_prototype_of__(&self, context: &mut Context) -> JsResult<JsPrototype> {
-        (self.vtable().__get_prototype_of__)(self, context)
+        match self.vtable().__get_prototype_of__ {
+            None => ordinary_get_prototype_of(self, context),
+            Some(get_prototype_of) => get_prototype_of(self, context),
+        }
     }
 
     /// Internal method `[[SetPrototypeOf]]`
@@ -375,7 +378,7 @@ impl JsObject {
 ///
 /// E.g. `ObjectData::string`
 pub(crate) const ORDINARY_INTERNAL_METHODS: InternalObjectMethods = InternalObjectMethods {
-    __get_prototype_of__: ordinary_get_prototype_of,
+    __get_prototype_of__: None,
     __set_prototype_of__: ordinary_set_prototype_of,
     __is_extensible__: ordinary_is_extensible,
     __prevent_extensions__: ordinary_prevent_extensions,
@@ -405,7 +408,9 @@ pub(crate) const ORDINARY_INTERNAL_METHODS: InternalObjectMethods = InternalObje
 #[derive(Debug, Clone, Copy)]
 #[allow(clippy::type_complexity, clippy::struct_field_names)]
 pub struct InternalObjectMethods {
-    pub(crate) __get_prototype_of__: fn(&JsObject, &mut Context) -> JsResult<JsPrototype>,
+    /// `None` for the ordinary method. Other methods have to know whether an object has that one, and a function's address
+    /// doesn't tell, as a function can have several.
+    pub(crate) __get_prototype_of__: Option<fn(&JsObject, &mut Context) -> JsResult<JsPrototype>>,
     pub(crate) __set_prototype_of__: fn(&JsObject, JsPrototype, &mut Context) -> JsResult<bool>,
     pub(crate) __is_extensible__: fn(&JsObject, &mut Context) -> JsResult<bool>,
     pub(crate) __prevent_extensions__: fn(&JsObject, &mut Context) -> JsResult<bool>,
@@ -587,9 +592,7 @@ pub(crate) fn ordinary_set_prototype_of(
         // c. Else,
         // i. If p.[[GetPrototypeOf]] is not the ordinary object internal method defined
         // in 10.1.1, set done to true.
-        else if proto.vtable().__get_prototype_of__ as usize
-            != ordinary_get_prototype_of as *const () as usize
-        {
+        else if proto.vtable().__get_prototype_of__.is_some() {
             break;
         }
         // ii. Else, set p to p.[[Prototype]].

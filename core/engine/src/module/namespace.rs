@@ -43,7 +43,7 @@ pub struct ModuleNamespace {
 impl JsData for ModuleNamespace {
     fn internal_methods(&self) -> &'static InternalObjectMethods {
         static METHODS: InternalObjectMethods = InternalObjectMethods {
-            __get_prototype_of__: module_namespace_exotic_get_prototype_of,
+            __get_prototype_of__: Some(module_namespace_exotic_get_prototype_of),
             __set_prototype_of__: module_namespace_exotic_set_prototype_of,
             __is_extensible__: module_namespace_exotic_is_extensible,
             __prevent_extensions__: module_namespace_exotic_prevent_extensions,

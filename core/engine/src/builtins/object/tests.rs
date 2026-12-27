@@ -439,3 +439,33 @@ fn object_prototype_proto_accessor_properties() {
         TestAction::assert_eq("desc.set.name", js_str!("set __proto__")),
     ]);
 }
+
+#[test]
+fn ring_of_prototypes_is_refused() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            const make = () => {
+                const a = {}, b = Object.create(a), c = Object.create(b);
+                return [a, b, c];
+            };
+            const thrown = f => { try { f(); } catch (error) { return error.name; } };
+        "#}),
+        TestAction::assert_eq(
+            "[0, 1, 2].map(i => { const all = make(); return Reflect.setPrototypeOf(all[i], all[2]) }).join()",
+            js_str!("false,false,false"),
+        ),
+        TestAction::assert_eq(
+            "thrown(() => { const [a, b] = make(); Object.setPrototypeOf(a, b) })",
+            js_str!("TypeError"),
+        ),
+        TestAction::assert_eq(
+            "thrown(() => { const [a, , c] = make(); a.__proto__ = c })",
+            js_str!("TypeError"),
+        ),
+        // The search for the ring ends at a proxy.
+        TestAction::assert_eq(
+            "(() => { const [a, b] = make(); return Reflect.setPrototypeOf(a, new Proxy(b, {})) })()",
+            true,
+        ),
+    ]);
+}
