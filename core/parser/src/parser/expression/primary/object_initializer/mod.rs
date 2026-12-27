@@ -85,9 +85,14 @@ where
 
         let mut has_proto = false;
         let mut duplicate_proto_position = None;
+        let mut has_trailing_comma_spread = false;
 
         let end = loop {
             if let Some(token) = cursor.next_if(Punctuator::CloseBlock, interner)? {
+                has_trailing_comma_spread = matches!(
+                    elements.last(),
+                    Some(PropertyDefinitionNode::SpreadObject(_))
+                );
                 break token.span().end();
             }
 
@@ -136,7 +141,11 @@ where
         }
 
         let start = open_block_token.span().start();
-        Ok(literal::ObjectLiteral::new(elements, Span::new(start, end)))
+        Ok(literal::ObjectLiteral::new(
+            elements,
+            has_trailing_comma_spread,
+            Span::new(start, end),
+        ))
     }
 }
 

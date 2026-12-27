@@ -48,14 +48,20 @@ use boa_ast::{
     declaration::Variable,
     expression::{
         Identifier, Parenthesized, This,
+        access::PropertyAccess,
         literal::{self, Literal, LiteralKind, TemplateElement},
-        operator::{assign::AssignTarget, binary::BinaryOp},
+        operator::{
+            assign::{AssignOp, AssignTarget},
+            binary::BinaryOp,
+        },
     },
     function::{FormalParameter, FormalParameterList},
     operations::{ContainsSymbol, contains},
-    pattern::{ArrayPattern, ObjectPattern, Pattern},
+    pattern::{ArrayPattern, ObjectPattern},
+    visitor::Visitor,
 };
 use boa_interner::{Interner, Sym};
+use std::ops::ControlFlow;
 
 pub(in crate::parser) use object_initializer::Initializer;
 
@@ -481,6 +487,9 @@ where
                 ));
             }
             if let InnerExpression::Expression(expression) = &expressions[0] {
+                if let ast::Expression::Identifier(identifier) = expression {
+                    cursor.add_parenthesized_identifier(*identifier);
+                }
                 return Ok(ast::Expression::Parenthesized(Parenthesized::new(
                     expression.clone(),
                     Span::new(span_start.start(), span.end()),
@@ -502,12 +511,7 @@ where
         for expression in expressions {
             match expression {
                 InnerExpression::Expression(node) => {
-                    expression_to_formal_parameters(
-                        &node,
-                        &mut parameters,
-                        cursor.strict(),
-                        span_start,
-                    )?;
+                    expression_to_formal_parameters(&node, &mut parameters, cursor, span_start)?;
                 }
                 InnerExpression::SpreadObject(pattern) => {
                     let declaration = Variable::from_pattern(pattern.into(), None);
@@ -553,88 +557,34 @@ where
 }
 
 /// Convert an expression to a formal parameter and append it to the given parameter list.
-fn expression_to_formal_parameters(
+fn expression_to_formal_parameters<R>(
     node: &ast::Expression,
     parameters: &mut Vec<FormalParameter>,
-    strict: bool,
+    cursor: &Cursor<R>,
     span: Span,
-) -> ParseResult<()> {
-    match node {
-        ast::Expression::Identifier(identifier) if strict && *identifier == Sym::EVAL => {
-            return Err(Error::general(
-                "parameter name 'eval' not allowed in strict mode",
-                span.start(),
-            ));
-        }
-        ast::Expression::Identifier(identifier) if strict && *identifier == Sym::ARGUMENTS => {
-            return Err(Error::general(
-                "parameter name 'arguments' not allowed in strict mode",
-                span.start(),
-            ));
-        }
-        ast::Expression::Identifier(identifier) => {
-            parameters.push(FormalParameter::new(
-                Variable::from_identifier(*identifier, None),
-                false,
-            ));
-        }
+) -> ParseResult<()>
+where
+    R: ReadChar,
+{
+    let (target, init) = match node {
         ast::Expression::Binary(bin_op) if bin_op.op() == BinaryOp::Comma => {
-            expression_to_formal_parameters(bin_op.lhs(), parameters, strict, span)?;
-            expression_to_formal_parameters(bin_op.rhs(), parameters, strict, span)?;
+            expression_to_formal_parameters(bin_op.lhs(), parameters, cursor, span)?;
+            return expression_to_formal_parameters(bin_op.rhs(), parameters, cursor, span);
         }
-        ast::Expression::Assign(assign) => match assign.lhs() {
-            AssignTarget::Identifier(ident) => {
-                parameters.push(FormalParameter::new(
-                    Variable::from_identifier(*ident, Some(assign.rhs().clone())),
-                    false,
-                ));
-            }
-            AssignTarget::Pattern(pattern) => match pattern {
-                Pattern::Object(pattern) => {
-                    parameters.push(FormalParameter::new(
-                        Variable::from_pattern(pattern.clone().into(), Some(assign.rhs().clone())),
-                        false,
-                    ));
-                }
-                Pattern::Array(pattern) => {
-                    parameters.push(FormalParameter::new(
-                        Variable::from_pattern(pattern.clone().into(), Some(assign.rhs().clone())),
-                        false,
-                    ));
-                }
-            },
-            AssignTarget::Access(_) => {
-                return Err(Error::general(
-                    "invalid initialization expression in formal parameter list",
-                    span.start(),
-                ));
-            }
-        },
-        ast::Expression::ObjectLiteral(object) => {
-            let pattern = object.to_pattern(strict).ok_or_else(|| {
-                Error::general(
-                    "invalid object binding pattern in formal parameter list",
-                    span.start(),
-                )
-            })?;
-
-            parameters.push(FormalParameter::new(
-                Variable::from_pattern(pattern.into(), None),
-                false,
+        ast::Expression::Identifier(identifier)
+            if cursor.strict() && [Sym::EVAL, Sym::ARGUMENTS].contains(&identifier.sym()) =>
+        {
+            return Err(Error::general(
+                "parameter name 'eval' or 'arguments' not allowed in strict mode",
+                span.start(),
             ));
         }
-        ast::Expression::ArrayLiteral(array) => {
-            let pattern = array.to_pattern(strict).ok_or_else(|| {
-                Error::general(
-                    "invalid array binding pattern in formal parameter list",
-                    span.start(),
-                )
-            })?;
-
-            parameters.push(FormalParameter::new(
-                Variable::from_pattern(pattern.into(), None),
-                false,
-            ));
+        ast::Expression::Identifier(identifier) => (Some((*identifier).into()), None),
+        ast::Expression::ObjectLiteral(_) | ast::Expression::ArrayLiteral(_) => {
+            (AssignTarget::from_expression(node, cursor.strict()), None)
+        }
+        ast::Expression::Assign(assign) if assign.op() == AssignOp::Assign => {
+            (Some(assign.lhs().clone()), Some(assign.rhs().clone()))
         }
         _ => {
             return Err(Error::unexpected(
@@ -643,6 +593,54 @@ fn expression_to_formal_parameters(
                 "parenthesized expression with non-binding expression",
             ));
         }
-    }
+    };
+
+    let variable = match target.filter(|target| is_binding(target, cursor)) {
+        Some(AssignTarget::Identifier(identifier)) => Variable::from_identifier(identifier, init),
+        Some(AssignTarget::Pattern(pattern)) => Variable::from_pattern(pattern, init),
+        Some(AssignTarget::Access(_)) | None => {
+            return Err(Error::general(
+                "invalid binding in formal parameter list",
+                span.start(),
+            ));
+        }
+    };
+    parameters.push(FormalParameter::new(variable, false));
     Ok(())
+}
+
+/// Returns `true` if the target of an assignment can declare a parameter as well: a property can't, nor an identifier in
+/// parentheses.
+fn is_binding<R>(target: &AssignTarget, cursor: &Cursor<R>) -> bool
+where
+    R: ReadChar,
+{
+    struct ContainsOtherTarget<'a, R>(&'a Cursor<R>);
+
+    impl<'ast, R> Visitor<'ast> for ContainsOtherTarget<'_, R>
+    where
+        R: ReadChar,
+    {
+        type BreakTy = ();
+
+        fn visit_identifier(&mut self, node: &'ast Identifier) -> ControlFlow<Self::BreakTy> {
+            if self.0.is_parenthesized_identifier(*node) {
+                return ControlFlow::Break(());
+            }
+            ControlFlow::Continue(())
+        }
+
+        fn visit_property_access(&mut self, _: &'ast PropertyAccess) -> ControlFlow<Self::BreakTy> {
+            ControlFlow::Break(())
+        }
+
+        // A default and the name of a property are free to have both.
+        fn visit_expression(&mut self, _: &'ast ast::Expression) -> ControlFlow<Self::BreakTy> {
+            ControlFlow::Continue(())
+        }
+    }
+
+    ContainsOtherTarget(cursor)
+        .visit_assign_target(target)
+        .is_continue()
 }

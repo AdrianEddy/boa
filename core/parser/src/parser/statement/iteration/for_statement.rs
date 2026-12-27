@@ -333,10 +333,19 @@ fn initializer_to_iterable_loop_initializer(
     let loop_type = if in_loop { "for-in" } else { "for-of" };
     match initializer {
         ForLoopInitializer::Expression(mut expr) => {
+            let parenthesized = matches!(expr, ast::Expression::Parenthesized(_));
             while let ast::Expression::Parenthesized(p) = expr {
                 expr = p.expression().clone();
             }
             match expr {
+                ast::Expression::ArrayLiteral(_) | ast::Expression::ObjectLiteral(_)
+                    if parenthesized =>
+                {
+                    Err(Error::general(
+                        "destructuring pattern in parentheses in iterable loop initializer",
+                        position,
+                    ))
+                }
                 ast::Expression::Identifier(ident)
                     if strict && [Sym::EVAL, Sym::ARGUMENTS].contains(&ident.sym()) =>
                 {

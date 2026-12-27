@@ -94,6 +94,46 @@ fn object_rest_into_a_name_or_a_property() {
     ]);
 }
 
+/// What looks like a pattern and isn't one is an early error, and what stands beside it is still taken.
+#[test]
+fn literals_that_are_no_patterns() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            const refused = [
+                // Nothing follows the rest of a pattern, not even a comma.
+                "({ ...a, } = {})", "({ b, ...a, } = {})", "({ ...o.b, } = {})", "({ 0: { ...a, } } = [{}])", "[{ ...a, }] = [{}]", "for ({ ...a, } of []);",
+                "({ ...a, }) => 0", "({ ...a, } = {}) => 0", "[...a, ] = []",
+                // A property is no parameter, wherever it stands in the pattern.
+                "({ a: o.b }) => 0", "({ 0: o.b }) => 0", "({ [a]: o['b'] }) => 0", "({ a: o.b = 1 }) => 0", "({ ...o.b }) => 0", "({ a: { b: o.b } }) => 0",
+                "({ a: [o.b] }) => 0", "({ 0: [o.b] }) => 0", "([o.b]) => 0", "([o.b = 1]) => 0", "([...o.b]) => 0", "([[o.b]]) => 0", "([...[o.b]]) => 0",
+                "({ a: o.b } = {}) => 0", "([o.b] = []) => 0", "({ a: { b: o.b } = {} }) => 0", "([[o.b] = []]) => 0", "(b, { a: o.b }) => 0", "(b, { a: o.b }, c) => 0",
+                "async ({ a: o.b }) => 0", "(function ({ a: o.b }) {})", "(o.b) => 0", "(o.b = 1) => 0",
+                // Nor is a name in parentheses.
+                "((a)) => 0", "((a) = 1) => 0", "(b, (a)) => 0", "([(a)]) => 0", "([(a) = 1]) => 0", "([...(a)]) => 0", "([[(a)] = []]) => 0", "([((a)) = 1]) => 0",
+                "({ a: (b) }) => 0", "({ a: (b) = 1 }) => 0", "({ ...(a) }) => 0", "({ a: { b: (c) = 1 } }) => 0", "({ a: { b: (c) = 1 } = {} } = {}) => 0",
+                // A default has one spelling.
+                "(a += 1) => 0", "(b, a ??= 1) => 0", "([a += 1]) => 0",
+                // A pattern has no parentheses around it.
+                "for (({ a }) of []);", "for (([a]) of []);", "for (({ 0: [a] }) of []);", "for ((({ a })) of []);", "for (({ a }) in {});", "for (([a]) in {});",
+                "({ a }) = {}", "([a]) = []", "[([a])] = [[]]", "({ a: ({ b }) } = {})", "[...([a])] = []", "([([a])]) => 0",
+            ];
+            const taken = [
+                "({ ...a })", "({ ...a, })", "({ ...a, b, })", "({ a, } = {})", "({ a: b, } = {})", "[a, ] = []", "[...[a, ]] = []", "({ a: { ...b, } })", "f({ ...a, })",
+                "({ a: { ...b, }.c } = {})", "({ a = { ...b, } } = {})",
+                "({ a: o.b } = {})", "([o.b] = [])", "({ a: b = o.b }) => 0", "({ [o.b]: a }) => 0", "({ a = o.b }) => 0", "([a = o.b]) => 0", "({ a } = o.b) => 0",
+                "({ a = ({ b: o.b } = {}) }) => 0", "([a = ([o.b] = [])]) => 0", "({ a: { b } = o.b }) => 0",
+                "((a) = 1)", "[(a) = 1] = []", "({ a: (b) = 1 } = {})", "(a = (b)) => 0", "(a = ((b) = 1)) => 0", "({ a = (b) }) => 0", "({ [(b)]: a }) => 0", "([a = ([(b) = 1] = [])]) => 0",
+                "(a), (b, c) => 0", "f((a), ([b = (c)]) => 0)",
+                "for ({ a } of []);", "for ([a] of []);", "for ((a) of []);", "for ((o.b) of []);", "for (((o.b)) in {});", "for ((a) in {});",
+            ];
+            const loads = code => { try { new Function("a", "b", "c", "f", "o", code); return true } catch (e) { return e.name } };
+            const wrong = [...refused.filter(code => loads(code) !== "SyntaxError"), ...taken.filter(code => loads(code) !== true)];
+        "#}),
+        TestAction::assert_eq("wrong.join(' | ')", js_str!("")),
+        TestAction::assert_eq("[refused.length, taken.length].join()", js_str!("60,37")),
+    ]);
+}
+
 #[test]
 fn spread_with_arguments() {
     run_test_actions([

@@ -7,9 +7,12 @@ use crate::{
     parser::{OrAbrupt, ParseResult},
     source::ReadChar,
 };
-use boa_ast::{LinearPosition, PositionGroup, Punctuator, Spanned};
+use boa_ast::{
+    LinearPosition, Position, PositionGroup, Punctuator, Spanned, expression::Identifier,
+};
 use boa_interner::Interner;
 use buffered_lexer::BufferedLexer;
+use rustc_hash::FxHashSet;
 
 /// The result of a peek for a semicolon.
 #[derive(Debug)]
@@ -40,6 +43,9 @@ pub(super) struct Cursor<R> {
 
     /// The directive by which the host asks for a function's completion value.
     completion_value_directive: Option<Box<str>>,
+
+    /// Where the identifiers stand that have parentheses of their own, like `a` in `(a)`.
+    parenthesized_identifiers: FxHashSet<Position>,
 }
 
 impl<R> Cursor<R>
@@ -55,6 +61,7 @@ where
             identifier: 0,
             tagged_templates_count: 0,
             completion_value_directive: None,
+            parenthesized_identifiers: FxHashSet::default(),
         }
     }
 
@@ -175,6 +182,18 @@ where
     /// Get the directive by which the host asks for a function's completion value.
     pub(super) fn completion_value_directive(&self) -> Option<&str> {
         self.completion_value_directive.as_deref()
+    }
+
+    /// Remembers that this identifier has parentheses of its own.
+    pub(super) fn add_parenthesized_identifier(&mut self, identifier: Identifier) {
+        self.parenthesized_identifiers
+            .insert(identifier.span().start());
+    }
+
+    /// Returns `true` if this identifier has parentheses of its own. The target of an assignment doesn't tell any more.
+    pub(super) fn is_parenthesized_identifier(&self, identifier: Identifier) -> bool {
+        self.parenthesized_identifiers
+            .contains(&identifier.span().start())
     }
 
     /// Get the identifier for a tagged template.
