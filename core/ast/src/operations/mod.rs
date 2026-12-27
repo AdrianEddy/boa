@@ -110,10 +110,7 @@ where
         }
 
         fn visit_call(&mut self, node: &'ast Call) -> ControlFlow<Self::BreakTy> {
-            if self.0 == ContainsSymbol::DirectEval
-                && let Expression::Identifier(ident) = node.function().flatten()
-                && ident.sym() == Sym::EVAL
-            {
+            if self.0 == ContainsSymbol::DirectEval && node.can_be_direct_eval() {
                 return ControlFlow::Break(());
             }
 

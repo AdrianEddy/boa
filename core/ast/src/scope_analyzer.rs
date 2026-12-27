@@ -9,7 +9,7 @@ use crate::operations::annex_b_function_declarations_names;
 use crate::{
     Declaration, Module, Script, StatementListItem, ToJsString,
     declaration::{Binding, ExportDeclaration, LexicalDeclaration, VariableList},
-    expression::{Identifier, literal::ObjectMethodDefinition},
+    expression::{Call, Identifier, literal::ObjectMethodDefinition},
     function::{
         ArrowFunction, AsyncArrowFunction, AsyncFunctionDeclaration, AsyncFunctionExpression,
         AsyncGeneratorDeclaration, AsyncGeneratorExpression, ClassDeclaration, ClassElement,
@@ -27,7 +27,7 @@ use crate::{
         Block, Catch, ForInLoop, ForLoop, ForOfLoop, Switch, With,
         iteration::{ForLoopInitializer, IterableLoopInitializer},
     },
-    visitor::{NodeRef, NodeRefMut, VisitorMut},
+    visitor::{NodeRef, NodeRefMut, VisitWith, VisitorMut},
 };
 use boa_interner::{Interner, Sym};
 use rustc_hash::FxHashMap;
@@ -101,6 +101,15 @@ impl<'ast> VisitorMut<'ast> for BindingEscapeAnalyzer<'_> {
         self.scope
             .access_binding(&name, self.direct_eval || self.with);
         ControlFlow::Continue(())
+    }
+
+    fn visit_call_mut(&mut self, node: &'ast mut Call) -> ControlFlow<Self::BreakTy> {
+        // A function only makes its `arguments` object if something accesses it, and the text of a direct `eval` can.
+        if node.can_be_direct_eval() {
+            self.scope
+                .access_binding(&Sym::ARGUMENTS.to_js_string(self.interner), true);
+        }
+        node.visit_with_mut(self)
     }
 
     fn visit_block_mut(&mut self, node: &'ast mut Block) -> ControlFlow<Self::BreakTy> {

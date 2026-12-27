@@ -1,6 +1,6 @@
 use crate::visitor::{VisitWith, Visitor, VisitorMut};
 use crate::{Span, Spanned, join_nodes};
-use boa_interner::{Interner, ToInternedString};
+use boa_interner::{Interner, Sym, ToInternedString};
 use core::ops::ControlFlow;
 
 use super::Expression;
@@ -52,6 +52,11 @@ impl Call {
     #[must_use]
     pub const fn args(&self) -> &[Expression] {
         &self.args
+    }
+
+    /// Returns `true` if the call can be a direct `eval`, which runs its text with the names around it.
+    pub(crate) fn can_be_direct_eval(&self) -> bool {
+        matches!(self.function.flatten(), Expression::Identifier(ident) if *ident == Sym::EVAL)
     }
 }
 

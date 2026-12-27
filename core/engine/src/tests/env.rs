@@ -256,3 +256,101 @@ fn direct_eval_in_a_method_sees_the_names_around_it() {
         TestAction::assert_eq("count", 22 * 9),
     ]);
 }
+
+/// The text of a direct `eval` can name the `arguments` object of the function around it, though nothing else there does.
+#[test]
+fn direct_eval_sees_the_arguments_object() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            // Each is called with 7 and 8, or as its row says. `@` is the `eval`.
+            const forms = {
+                "function": "return (function () { return @ })(7, 8)",
+                "declaration": "function f() { return @ } return f(7, 8)",
+                "object method": "return { m() { return @ } }.m(7, 8)",
+                "class method": "return new (class { m() { return @ } })().m(7, 8)",
+                "static method": "return (class { static m() { return @ } }).m(7, 8)",
+                "private method": "return new (class { #m() { return @ } n() { return this.#m(7, 8) } })().n()",
+                "constructor": "return new (class { constructor() { this.m = @ } })(7, 8).m",
+                "generator": "return (function* () { yield @ })(7, 8).next().value",
+                "generator method": "return { *m() { yield @ } }.m(7, 8).next().value",
+                "async function": "let r; (async function () { r = @ })(7, 8); return r",
+                "async generator": "let r; (async function* () { r = @ })(7, 8).next(); return r",
+                "arrow": "return (function () { return (() => @)(1) })(7, 8)",
+                "arrow in an arrow": "return (function () { return (() => () => @)(1)(2) })(7, 8)",
+                "arrow in a method": "return { m() { return (() => @)(1) } }.m(7, 8)",
+                "arrow called later": "return (function () { return () => @ })(7, 8)(1)",
+                "function in a function": "return (function () { return (function () { return @ })(7, 8) })(1)",
+                "default": "return (function (a, b, c = @) { return c })(7, 8)",
+                "arrow in a default": "return (function (a, b, c = () => @) { return c() })(7, 8)",
+                "key of a parameter": "return (function (a, b, { [@]: c } = { '2:7': '2:7' }) { return c })(7, 8)",
+                "block": "return (function () { { let x = 1; return @ } })(7, 8)",
+                "loop": "return (function () { for (let i = 0; ; i++) { return @ } })(7, 8)",
+                "catch": "return (function () { try { throw 1 } catch (e) { return @ } })(7, 8)",
+                "function text": "return new Function(`return ${text}`)(7, 8)",
+            };
+            const texts = {
+                "the name": "eval(\"arguments.length + ':' + arguments[0]\")",
+                "in parentheses": "(eval)(\"arguments.length + ':' + arguments[0]\")",
+                "an eval in the text": "eval(\"eval('arguments.length') + ':' + eval('arguments[0]')\")",
+                "an arrow in the text": "eval(\"(() => arguments.length + ':' + arguments[0])(1)\")",
+                "a text from elsewhere": "eval(text.slice(6, -2))",
+            };
+            const text = texts["the name"];
+            const run = code => { try { return new Function("text", code)(text) } catch (e) { return e.name } };
+            const wrong = [];
+            let count = 0;
+            for (const [form, code] of Object.entries(forms))
+                for (const [spelling, call] of Object.entries(texts))
+                    // Strict code has another kind of `arguments` object.
+                    for (const strict of ["", "'use strict'; "]) {
+                        count += 1;
+                        const got = run(strict + code.replace("@", () => call));
+                        if (got !== "2:7") wrong.push(`${strict}${form}, ${spelling}: ${got}`);
+                    }
+        "#}),
+        TestAction::assert_eq("wrong.join('; ')", js_str!("")),
+        TestAction::assert_eq("count", 23 * 5 * 2),
+        TestAction::run(indoc! {r#"
+            const rows = [
+                // Other bindings of that name.
+                ["return (function (arguments) { return eval('arguments') })(7)", 7],
+                ["return (function (arguments = 5) { return eval('arguments') })()", 5],
+                ["return (function ({ arguments }) { return eval('arguments') })({ arguments: 3 })", 3],
+                ["return (function () { var arguments; return eval('arguments[0]') })(7)", 7],
+                ["return (function () { var r = eval('arguments[0]'); var arguments = 4; return r + arguments })(7)", 11],
+                ["return (function () { let arguments = 4; return eval('arguments') })(7)", 4],
+                ["return (function (a = 1) { let arguments = 4; return eval('arguments') })(7)", 4],
+                ["return (function () { { let arguments = 4; eval('arguments') } return eval('arguments[0]') })(7)", 7],
+                ["return (function () { function arguments() { return 6 } return eval('arguments()') })(7)", 6],
+                // A function of that name in a block: the `eval` sees what the name itself does.
+                ["const block = '{ function arguments() {} } return '; return new Function(block + \"eval('typeof arguments')\")(7) === new Function(block + 'typeof arguments')(7)", true],
+                ["return (function () { eval('var arguments = 5'); return arguments })(7)", 5],
+                ["return (function () { eval('var arguments = 5'); return eval('arguments') })(7)", 5],
+                ["return (function () { with ({}) { return eval('arguments[0]') } })(7)", 7],
+                ["return (function () { with ({ arguments: [1] }) { return eval('arguments[0]') } })(7)", 1],
+                // It is one object, and tied to the parameters like the one that the function names itself.
+                ["return (function () { return eval('arguments') === eval('arguments') })(7)", true],
+                ["return (function () { return eval('arguments') === arguments })(7)", true],
+                ["return (function f() { return eval('arguments.callee === f') })(7)", true],
+                ["return (function (a) { eval('arguments[0] = 5'); return a })(7)", 5],
+                ["return (function (a) { a = 5; return eval('arguments[0]') })(7)", 5],
+                ["return (function (a) { eval('a = 5'); return eval('arguments[0]') })(7)", 5],
+                ["return (function (a) { 'use strict'; a = 5; return eval('arguments[0]') })(7)", 7],
+                ["return (function (a = 1) { a = 5; return eval('arguments[0]') })(7)", 7],
+                ["return (function () { eval('arguments = 3'); return eval('arguments') })(7)", 3],
+                ["return (function () { 'use strict'; return eval('arguments = 3') })(7)", "SyntaxError"],
+                ["return (function () { return eval('delete arguments') })(7)", false],
+                ["return (function f(n) { return n ? f(n - 1) + eval('arguments[0]') : 0 })(3)", 6],
+                // An `eval` that isn't a direct one, and a place without a function.
+                ["return (function () { return (0, eval)('typeof arguments') })(7)", "undefined"],
+                ["return (function (eval) { return eval('arguments') })(x => 'called with ' + x)", "called with arguments"],
+                ["return (0, eval)(\"(() => eval('typeof arguments'))(7)\")", "undefined"],
+                ["return (function () { return new (class { f = eval('1') })().f })(7)", 1],
+                ["return (function () { return new (class { f = eval('arguments') })().f })(7)", "SyntaxError"],
+            ];
+            const other = rows.filter(([code, wanted]) => run(code) !== wanted).map(([code]) => `${code}: ${run(code)}`);
+        "#}),
+        TestAction::assert_eq("other.join('; ')", js_str!("")),
+        TestAction::assert_eq("rows.length", 31),
+    ]);
+}
