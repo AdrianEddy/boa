@@ -1515,3 +1515,32 @@ fn a_constant_choice_gives_a_value() {
         ),
     ]);
 }
+
+/// `x ** 2` isn't `x * x`: it reads and converts `x` once, and a `BigInt` can't be mixed with a number.
+#[test]
+fn a_square_reads_its_operand_once() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            let reads = 0, calls = 0, next = 2, x = 3;
+            const holder = { get read() { reads++; return 4 } };
+            const counted = { valueOf() { calls++; return 3 } }, rising = { valueOf() { return next++ } }, big = BigInt(3);
+            const half = 1.5, least = -2147483648, text = "3", none = undefined, zero = -0;
+        "#}),
+        TestAction::assert_eq("[counted ** 2, calls].join()", js_str!("9,1")),
+        TestAction::assert_eq("[rising ** 2, next].join()", js_str!("4,3")),
+        TestAction::assert_eq(
+            "let square; with (holder) square = read ** 2; [square, reads].join()",
+            js_str!("16,1"),
+        ),
+        TestAction::assert_native_error(
+            "big ** 2",
+            JsNativeErrorKind::Type,
+            "cannot mix BigInt and other types, use explicit conversions",
+        ),
+        TestAction::assert_eq("x **= 2", 9),
+        TestAction::assert_eq(
+            "[half ** 2, half ** 3, least ** 2, text ** 2, none ** 2, 1 / zero ** 2, x ** 2].join()",
+            js_str!("2.25,3.375,4611686018427388000,9,NaN,Infinity,81"),
+        ),
+    ]);
+}

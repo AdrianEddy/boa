@@ -786,7 +786,10 @@ impl JsValue {
         }
         let x = self.as_number_cheap()?;
         let y = other.as_number_cheap()?;
-        if y.is_nan() || (x.abs() == 1.0 && y.is_infinite()) {
+        if y == 2.0 {
+            // The most frequent power, and a multiplication is much faster than `powf`.
+            Some(Self::new(x * x))
+        } else if y.is_nan() || (x.abs() == 1.0 && y.is_infinite()) {
             Some(Self::nan())
         } else {
             Some(Self::new(x.powf(y)))
