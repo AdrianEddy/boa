@@ -95,6 +95,7 @@ impl JsData for MappedArguments {
             __get__: arguments_exotic_get,
             __set__: arguments_exotic_set,
             __delete__: arguments_exotic_delete,
+            answers_for_itself: true,
             ..ORDINARY_INTERNAL_METHODS
         };
 

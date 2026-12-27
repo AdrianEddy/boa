@@ -33,6 +33,7 @@ pub(crate) mod internal_methods;
 
 pub mod builtins;
 mod datatypes;
+mod dynamic_properties;
 mod jsobject;
 mod native_properties;
 mod operations;
@@ -43,6 +44,7 @@ pub mod shape;
 pub(crate) use builtins::*;
 
 pub use datatypes::JsData;
+pub use dynamic_properties::{DynamicObjectTemplate, DynamicProperties};
 pub use jsobject::*;
 pub use native_properties::{NativeObjectTemplate, NativeProperties};
 

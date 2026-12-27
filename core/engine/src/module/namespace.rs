@@ -57,6 +57,7 @@ impl JsData for ModuleNamespace {
             __own_property_keys__: module_namespace_exotic_own_property_keys,
             ordinary_named_get: false,
             ordinary_named_set: false,
+            answers_for_itself: true,
             ..ORDINARY_INTERNAL_METHODS
         };
 

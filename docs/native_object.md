@@ -66,4 +66,8 @@ let red = colors.create(Color { r: 255, g: 0, b: 0 });
 
 The template has a root [shape](./shapes.md) of its own. An inline cache that finds one of its shapes therefore knows that the object is one of the template's, and remembers the number of the property instead of a place in the storage.
 
+The names of `NativeProperties` are fixed for all objects of a template. A type whose names differ from object to object, or come and go, implements `DynamicProperties` instead, and its objects are made by a `DynamicObjectTemplate`. Such a type is asked for each name each time, first whether it has it (`find`) and then for what the script wants of it. The inline caches remember nothing of such an object, so a read costs more than one of a native property.
+
+`JsObject::answers_for_itself` tells a host which objects have properties that aren't in their storage as a script sees them: those of both templates, proxies, namespaces of modules, typed arrays, `String` objects, and an `arguments` object whose elements are the parameters.
+
 By using `NativeObject`, Boa provides an ergonomic, type-safe, and memory-safe interface for extending ECMAScript objects with powerful native Rust functionality.

@@ -232,6 +232,7 @@ impl<T: NativeProperties> NativeObjectTemplate<T> {
         __own_property_keys__: native_own_property_keys::<T>,
         __get_native_property__: get_native_property::<T>,
         __set_native_property__: set_native_property::<T>,
+        answers_for_itself: true,
         // The inline caches may serve these objects: a native property has a slot of its own kind there, and any other one is
         // an ordinary property.
         ..ORDINARY_INTERNAL_METHODS
@@ -272,10 +273,10 @@ impl<T: NativeProperties> NativeObjectTemplate<T> {
 }
 
 /// The object with the type of its data.
-fn typed<T: NativeProperties>(obj: &JsObject) -> &JsObject<T> {
+pub(super) fn typed<T: NativeObject>(obj: &JsObject) -> &JsObject<T> {
     debug_assert!(obj.is::<T>());
-    // SAFETY: The callers are the internal methods of `NativeObjectTemplate<T>`, which only its objects have. Their data
-    // is of type `T`, and the type of an object's data never changes.
+    // SAFETY: The callers are the internal methods of `NativeObjectTemplate<T>` and of `DynamicObjectTemplate<T>`, which
+    // only their own objects have. Their data is of type `T`, and the type of an object's data never changes.
     unsafe { obj.downcast_object_ref_unchecked::<T>() }
 }
 
@@ -399,13 +400,28 @@ fn native_get_own_property<T: NativeProperties>(
 }
 
 /// The descriptor of a native property with this value and these attributes.
-fn describe(value: JsValue, attributes: Attribute) -> PropertyDescriptor {
+pub(super) fn describe(value: JsValue, attributes: Attribute) -> PropertyDescriptor {
     PropertyDescriptor::builder()
         .value(value)
         .writable(attributes.contains(Attribute::WRITABLE))
         .enumerable(attributes.contains(Attribute::ENUMERABLE))
         .configurable(attributes.contains(Attribute::CONFIGURABLE))
         .build()
+}
+
+/// The attributes that a property with the present ones has after this definition.
+pub(super) fn asked_attributes(desc: &PropertyDescriptor, present: Attribute) -> Attribute {
+    let mut attributes = present;
+    for (attribute, given) in [
+        (Attribute::WRITABLE, desc.writable()),
+        (Attribute::ENUMERABLE, desc.enumerable()),
+        (Attribute::CONFIGURABLE, desc.configurable()),
+    ] {
+        if let Some(given) = given {
+            attributes.set(attribute, given);
+        }
+    }
+    attributes
 }
 
 fn native_define_own_property<T: NativeProperties>(
@@ -430,16 +446,7 @@ fn native_define_own_property<T: NativeProperties>(
         return Ok(false);
     }
     let present_attributes = object.borrow().data().attributes(index);
-    let mut attributes = present_attributes;
-    for (attribute, given) in [
-        (Attribute::WRITABLE, desc.writable()),
-        (Attribute::ENUMERABLE, desc.enumerable()),
-        (Attribute::CONFIGURABLE, desc.configurable()),
-    ] {
-        if let Some(given) = given {
-            attributes.set(attribute, given);
-        }
-    }
+    let attributes = asked_attributes(&desc, present_attributes);
     let value = desc.value();
     if attributes == present_attributes
         && !attributes.contains(Attribute::WRITABLE)

@@ -12,6 +12,7 @@ impl JsData for JsString {
             __get_own_property__: string_exotic_get_own_property,
             __define_own_property__: string_exotic_define_own_property,
             __own_property_keys__: string_exotic_own_property_keys,
+            answers_for_itself: true,
             ..ORDINARY_INTERNAL_METHODS
         };
 

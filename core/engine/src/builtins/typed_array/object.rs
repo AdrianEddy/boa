@@ -51,6 +51,7 @@ impl JsData for TypedArray {
             // Names like `Infinity` are numeric keys.
             ordinary_named_get: false,
             ordinary_named_set: false,
+            answers_for_itself: true,
             ..ORDINARY_INTERNAL_METHODS
         };
 

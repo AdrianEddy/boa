@@ -396,6 +396,7 @@ pub(crate) const ORDINARY_INTERNAL_METHODS: InternalObjectMethods = InternalObje
     ordinary_named_set: true,
     __get_native_property__: |_, _, _| Err(no_native_properties()),
     __set_native_property__: |_, _, _, _| Err(no_native_properties()),
+    answers_for_itself: false,
 };
 
 /// The internal representation of the internal methods of a `JsObject`.
@@ -480,6 +481,9 @@ pub struct InternalObjectMethods {
 
     /// Writes the native property with this number, where an inline cache remembers it.
     pub(crate) __set_native_property__: fn(&JsObject, u32, JsValue, &mut Context) -> JsResult<bool>,
+
+    /// See [`JsObject::answers_for_itself`].
+    pub(crate) answers_for_itself: bool,
 }
 
 /// The return value of an internal method (`[[Call]]` or `[[Construct]]`).
@@ -841,15 +845,30 @@ pub(crate) fn ordinary_set(
 ) -> JsResult<bool> {
     // 1. Assert: IsPropertyKey(P) is true.
     // 2. Let ownDesc be ? O.[[GetOwnProperty]](P).
+    let own_desc = obj.__get_own_property__(&key, context)?;
+
     // 3. Return OrdinarySetWithOwnDescriptor(O, P, V, Receiver, ownDesc).
+    ordinary_set_with_own_descriptor(obj, key, value, receiver, own_desc, context)
+}
 
-    // OrdinarySetWithOwnDescriptor ( O, P, V, Receiver, ownDesc )
-    // https://tc39.es/ecma262/multipage/ordinary-and-exotic-objects-behaviours.html#sec-ordinarysetwithowndescriptor
-
+/// Abstract operation `OrdinarySetWithOwnDescriptor`.
+///
+/// More information:
+///  - [ECMAScript reference][spec]
+///
+/// [spec]: https://tc39.es/ecma262/#sec-ordinarysetwithowndescriptor
+pub(crate) fn ordinary_set_with_own_descriptor(
+    obj: &JsObject,
+    key: PropertyKey,
+    value: JsValue,
+    receiver: JsValue,
+    own_desc: Option<PropertyDescriptor>,
+    context: &mut InternalMethodPropertyContext<'_>,
+) -> JsResult<bool> {
     let mut has_own_desc = false;
 
     // 1. Assert: IsPropertyKey(P) is true.
-    let own_desc = if let Some(desc) = obj.__get_own_property__(&key, context)? {
+    let own_desc = if let Some(desc) = own_desc {
         has_own_desc = true;
         desc
     }

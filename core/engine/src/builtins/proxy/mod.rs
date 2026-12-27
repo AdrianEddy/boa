@@ -60,6 +60,7 @@ impl JsData for Proxy {
             __own_property_keys__: proxy_exotic_own_property_keys,
             ordinary_named_get: false,
             ordinary_named_set: false,
+            answers_for_itself: true,
             ..ORDINARY_INTERNAL_METHODS
         };
 

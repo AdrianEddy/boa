@@ -1023,6 +1023,18 @@ impl<T: NativeObject> JsObject<T> {
         self.insert(key.into(), property)
     }
 
+    /// Whether the object answers for properties itself, so that what it stores isn't all of them, or not as a script sees them.
+    ///
+    /// That is so for a `Proxy`, for the objects of a [`NativeObjectTemplate`][super::NativeObjectTemplate] or a
+    /// [`DynamicObjectTemplate`][super::DynamicObjectTemplate], for a module's namespace, the elements of a typed array, the
+    /// characters of a `String` object, and an `arguments` object whose elements are the parameters. A host that looks at the
+    /// stored properties of an object instead of asking for them has to leave such an object to the internal methods.
+    #[inline]
+    #[must_use]
+    pub fn answers_for_itself(&self) -> bool {
+        self.vtable().answers_for_itself
+    }
+
     /// It determines if Object is a callable function with a `[[Call]]` internal method.
     ///
     /// More information:
