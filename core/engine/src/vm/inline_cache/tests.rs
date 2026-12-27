@@ -725,6 +725,45 @@ fn getter_and_setter_that_change_the_object_leave_no_wrong_place() {
 }
 
 #[test]
+fn getter_and_setter_that_replace_the_prototype_leave_no_wrong_place() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            const get = o => o.name;
+            const other = { wrong: "wrong", name: "other" };
+            const make = () => {
+                const o = Object.create({ get name() { Object.setPrototypeOf(o, other); return "first"; } });
+                return o;
+            };
+            const o1 = make(), o2 = make();
+            const itself = { get name() { Object.setPrototypeOf(this, other); return "itself"; } };
+
+            const set = (o, value) => { o.name = value; };
+            const seen = [];
+            const p = {
+                wrong: "wrong",
+                set wrongly(value) { seen.push("wrong"); },
+                set name(value) { seen.push("p" + value); },
+            };
+            const o3 = Object.create({
+                set name(value) { seen.push("first" + value); Object.setPrototypeOf(o3, p); },
+            });
+            set(o3, 1);
+            set(o3, 2);
+            set(o3, 3);
+        "#}),
+        TestAction::assert_eq(
+            "[get(o1), get(o1), get(o2), get(o1), get(o2)].join()",
+            js_string!("first,other,first,other,other"),
+        ),
+        TestAction::assert_eq(
+            "[get(itself), get(itself), get(itself)].join()",
+            js_string!("itself,itself,itself"),
+        ),
+        TestAction::assert_eq("seen.join()", js_string!("first1,p2,p3")),
+    ]);
+}
+
+#[test]
 fn lazy_getter_is_called_once() {
     run_test_actions([
         TestAction::run(indoc! {r#"
