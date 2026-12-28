@@ -358,6 +358,30 @@ fn unary_delete() {
 }
 
 #[test]
+fn delete_behind_a_private_member() {
+    let class = |operand: &str| {
+        format!(
+            "new (class {{ #b = {{ c: 1, f() {{ return 1 }} }}; #drop() {{ delete this.#b.c }} f() {{ return [delete {operand}, 'c' in this.#b] }} }})().f().join()"
+        )
+    };
+    for (operand, result) in [
+        ("this?.#b.c", "true,false"),
+        ("this.#b?.c", "true,false"),
+        ("this?.#b?.c", "true,false"),
+        ("this?.#b['c']", "true,false"),
+        ("this?.#b?.['c']", "true,false"),
+        ("this?.#b.f()", "true,true"),
+        ("this?.#drop()", "true,false"),
+        ("this.#drop?.()", "true,false"),
+        // The value of a comma is no property.
+        ("(0, this?.#b)", "true,true"),
+        ("(0, this.#b)", "true,true"),
+    ] {
+        run_test_actions([TestAction::assert_eq(class(operand), js_string!(result))]);
+    }
+}
+
+#[test]
 fn delete_optional_chaining() {
     run_test_actions([
         // Basic: delete o?.prop actually removes the property descriptor.

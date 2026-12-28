@@ -1248,3 +1248,27 @@ fn check_non_reserved_identifiers() {
     check_non_reserved_identifier!("set");
     check_non_reserved_identifier!("target");
 }
+
+#[test]
+fn delete_a_private_member() {
+    for operand in [
+        "this.#b",
+        "((this.#b))",
+        "this?.#b",
+        "((this?.#b))",
+        "this.a?.#b",
+        "this?.a.#b",
+        "this?.a?.#b",
+        "(this?.a)?.#b",
+        "(this?.a).#b",
+        "this.f().#b",
+        "this?.f().#b",
+        "this?.[0]?.#b",
+        "String.raw`x`.#b",
+        "String.raw`x`?.#b",
+        "new A().#b",
+        "new A()?.#b",
+    ] {
+        check_invalid_script(&format!("class A {{ #b; f() {{ delete {operand} }} }}"));
+    }
+}

@@ -21,6 +21,7 @@ use crate::{
 use boa_ast::{
     Expression, Keyword, Punctuator, Span, Spanned,
     expression::{
+        OptionalOperationKind,
         access::PropertyAccess,
         operator::{Unary, unary::UnaryOp},
     },
@@ -73,20 +74,27 @@ where
                 let position = cursor.peek(0, interner).or_abrupt()?.span().start();
                 let target = self.parse(cursor, interner)?.try_into_expression()?;
 
-                match target.flatten() {
+                let is_private = match target.flatten() {
                     Expression::Identifier(_) if cursor.strict() => {
                         return Err(Error::lex(LexError::Syntax(
                             "cannot delete variables in strict mode".into(),
                             token_start,
                         )));
                     }
-                    Expression::PropertyAccess(PropertyAccess::Private(_)) => {
-                        return Err(Error::lex(LexError::Syntax(
-                            "cannot delete private fields".into(),
-                            position,
-                        )));
-                    }
-                    _ => {}
+                    Expression::PropertyAccess(PropertyAccess::Private(_)) => true,
+                    Expression::Optional(optional) => optional.chain().last().is_some_and(|item| {
+                        matches!(
+                            item.kind(),
+                            OptionalOperationKind::PrivatePropertyAccess { .. }
+                        )
+                    }),
+                    _ => false,
+                };
+                if is_private {
+                    return Err(Error::lex(LexError::Syntax(
+                        "cannot delete private fields".into(),
+                        position,
+                    )));
                 }
 
                 let target_span_end = target.span().end();
