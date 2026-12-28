@@ -232,6 +232,20 @@ impl OrdinaryFunction {
         &self.code
     }
 
+    /// Retrieves the objects of the `with` statements that enclose the function where it was
+    /// written, the innermost one first.
+    ///
+    /// They are the ones that [`CallFrame::with_objects`] gives while the function runs. A native
+    /// function that is handed a callback learns here in which scope that callback belongs, without
+    /// calling it. A `with` statement in the function's own body is only in the frame's list.
+    ///
+    /// The function is borrowed while the iterator lives, so copy the objects before anything that
+    /// can run a script: one that writes a property of this very function would panic.
+    #[inline]
+    pub fn with_objects(&self) -> impl Iterator<Item = &JsObject> {
+        self.environments.object_environments()
+    }
+
     /// Push a private environment to the function.
     pub(crate) fn push_private_environment(&mut self, environment: Gc<PrivateEnvironment>) {
         self.environments.push_private(environment);

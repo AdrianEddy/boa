@@ -1,11 +1,12 @@
 use crate::{
-    Context, JsArgs, JsNativeErrorKind, JsValue, TestAction,
+    Context, JsArgs, JsExpect, JsNativeErrorKind, JsResult, JsValue, TestAction,
+    builtins::function::{BoundFunction, OrdinaryFunction},
     error::JsNativeError,
     js_string,
     native_function::NativeFunction,
     object::{FunctionObjectBuilder, JsObject, builtins::JsArray},
     property::{Attribute, PropertyDescriptor},
-    run_test_actions,
+    run_test_actions, run_test_actions_with,
 };
 use boa_gc::{Gc, GcRefCell, WeakGc};
 use boa_macros::js_str;
@@ -417,4 +418,134 @@ fn function_constructor_in_a_with_statement() {
         "#}),
         TestAction::assert_eq("wrong.join('; ')", js_str!("")),
     ]);
+}
+
+/// A native function learns from a function that it is given which `with` statements enclose it
+/// where it was written, whoever hands it over, and without calling it.
+#[test]
+fn with_objects_of_a_function() {
+    fn names(function: &JsObject, context: &mut Context) -> JsResult<JsValue> {
+        let target = function
+            .downcast_ref::<BoundFunction>()
+            .map(|bound| bound.target_function().clone());
+        if let Some(target) = target {
+            return names(&target, context);
+        }
+        let objects: Option<Vec<JsObject>> = function
+            .downcast_ref::<OrdinaryFunction>()
+            .map(|function| function.with_objects().cloned().collect());
+        let Some(objects) = objects else {
+            return Ok(js_string!("no closure").into());
+        };
+        let mut names = Vec::new();
+        for object in objects {
+            let name = object.get(js_string!("name"), context)?;
+            names.push(name.to_string(context)?.to_std_string_escaped());
+        }
+        Ok(js_string!(names.join(" in ")).into())
+    }
+
+    let context = &mut Context::default();
+    context
+        .register_global_callable(
+            js_string!("scopesOf"),
+            1,
+            NativeFunction::from_copy_closure(|_, args, context| {
+                let function = args
+                    .get_or_undefined(0)
+                    .as_object()
+                    .js_expect("a function")?;
+                names(&function, context)
+            }),
+        )
+        .unwrap();
+    run_test_actions_with(
+        [
+            TestAction::run(indoc! {r#"
+                var a = { name: "a" }, b = { name: "b" };
+                var closure, arrow, method, getter, generator, asynchronous, both;
+                var asyncGenerator, theClass, strict, bound, boundTwice, made, evaluated;
+                var declaredByEval, strictEval, inField, inStatic, hidden, derived, inDefault, named;
+                var within, makes, inMethod, setter, awaits, blockOf;
+                with (a) {
+                    closure = function () {};
+                    arrow = () => {};
+                    method = { m() {} }.m;
+                    makes = { m() { return () => {}; } };
+                    setter = Object.getOwnPropertyDescriptor({ set s(v) {} }, "s").set;
+                    awaits = async function () {};
+                    { function inBlock() {} blockOf = inBlock; }
+                    getter = Object.getOwnPropertyDescriptor({ get g() { return 1; } }, "g").get;
+                    generator = function* () {};
+                    asynchronous = async () => {};
+                    asyncGenerator = async function* () {};
+                    theClass = class {};
+                    strict = function () { "use strict"; };
+                    bound = closure.bind(b, 1);
+                    boundTwice = bound.bind(b);
+                    made = new Function("return 1");
+                    evaluated = eval("() => {}");
+                    eval("function byEval() {} declaredByEval = byEval;");
+                    strictEval = eval("'use strict'; (function () {})");
+                    inField = new (class { f = () => {}; })().f;
+                    class Parts {
+                        static { inStatic = () => {}; }
+                        #hidden() {}
+                        get() { return this.#hidden; }
+                    }
+                    hidden = new Parts().get();
+                    derived = class extends Parts {};
+                    inDefault = (function (f = () => {}) { return f; })();
+                    named = (function itself() { return itself; })();
+                    within = function () { with (b) { return scopesOf(() => {}); } };
+                    with (b) { both = () => {}; }
+                }
+                b.borrowed = method;
+                // Made while a method runs that is called from outside of the statement.
+                with (b) { inMethod = makes.m(); }
+                function declared() {}
+                function inB(f) { with (b) { return scopesOf(f); } }
+            "#}),
+            TestAction::assert_eq("scopesOf(closure)", js_str!("a")),
+            // Asked in another scope than the one it was written in.
+            TestAction::assert_eq("inB(closure)", js_str!("a")),
+            TestAction::assert_eq("inB(arrow)", js_str!("a")),
+            TestAction::assert_eq("inB(method)", js_str!("a")),
+            TestAction::assert_eq("inB(inMethod)", js_str!("a")),
+            TestAction::assert_eq("inB(getter)", js_str!("a")),
+            TestAction::assert_eq("inB(setter)", js_str!("a")),
+            TestAction::assert_eq("inB(awaits)", js_str!("a")),
+            TestAction::assert_eq("inB(blockOf)", js_str!("a")),
+            TestAction::assert_eq("inB(generator)", js_str!("a")),
+            TestAction::assert_eq("inB(asynchronous)", js_str!("a")),
+            TestAction::assert_eq("inB(asyncGenerator)", js_str!("a")),
+            TestAction::assert_eq("inB(theClass)", js_str!("a")),
+            TestAction::assert_eq("inB(strict)", js_str!("a")),
+            TestAction::assert_eq("inB(evaluated)", js_str!("a")),
+            TestAction::assert_eq("inB(both)", js_str!("b in a")),
+            TestAction::assert_eq("inB(declaredByEval)", js_str!("a")),
+            TestAction::assert_eq("inB(strictEval)", js_str!("a")),
+            TestAction::assert_eq("inB(inField)", js_str!("a")),
+            TestAction::assert_eq("inB(inStatic)", js_str!("a")),
+            TestAction::assert_eq("inB(hidden)", js_str!("a")),
+            TestAction::assert_eq("inB(derived)", js_str!("a")),
+            TestAction::assert_eq("inB(inDefault)", js_str!("a")),
+            TestAction::assert_eq("inB(named)", js_str!("a")),
+            // Another object's method now, and written where it was.
+            TestAction::assert_eq("inB(b.borrowed)", js_str!("a")),
+            // A statement of its own body is around what is written in it, not around itself.
+            TestAction::assert_eq("inB(within)", js_str!("a")),
+            TestAction::assert_eq("within()", js_str!("b in a")),
+            // A bound function is asked for its target.
+            TestAction::assert_eq("inB(bound)", js_str!("a")),
+            TestAction::assert_eq("inB(boundTwice)", js_str!("a")),
+            // Written in no `with` statement, or not in a script at all.
+            TestAction::assert_eq("inB(declared)", js_str!("")),
+            TestAction::assert_eq("inB(made)", js_str!("")),
+            TestAction::assert_eq("inB(Math.max)", js_str!("no closure")),
+            // Nor does a `Proxy` tell for its target.
+            TestAction::assert_eq("inB(new Proxy(closure, {}))", js_str!("no closure")),
+        ],
+        context,
+    );
 }
