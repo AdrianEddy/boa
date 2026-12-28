@@ -70,13 +70,13 @@ impl JsData for Proxy {
         };
 
         static CALLABLE: InternalObjectMethods = InternalObjectMethods {
-            __call__: proxy_exotic_call,
+            __call__: Some(proxy_exotic_call),
             ..BASIC
         };
 
         static CONSTRUCTOR: InternalObjectMethods = InternalObjectMethods {
-            __call__: proxy_exotic_call,
-            __construct__: proxy_exotic_construct,
+            __call__: Some(proxy_exotic_call),
+            __construct__: Some(proxy_exotic_construct),
             ..BASIC
         };
 

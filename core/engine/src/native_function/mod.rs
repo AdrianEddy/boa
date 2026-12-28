@@ -99,13 +99,13 @@ unsafe impl Trace for NativeFunctionObject {
 impl JsData for NativeFunctionObject {
     fn internal_methods(&self) -> &'static InternalObjectMethods {
         static FUNCTION: InternalObjectMethods = InternalObjectMethods {
-            __call__: native_function_call,
+            __call__: Some(native_function_call),
             ..ORDINARY_INTERNAL_METHODS
         };
 
         static CONSTRUCTOR: InternalObjectMethods = InternalObjectMethods {
-            __call__: native_function_call,
-            __construct__: native_function_construct,
+            __call__: Some(native_function_call),
+            __construct__: Some(native_function_construct),
             ..ORDINARY_INTERNAL_METHODS
         };
 

@@ -353,7 +353,7 @@ impl JsObject {
     #[track_caller]
     pub(crate) fn __call__(&self, argument_count: usize) -> CallValue {
         CallValue::Pending {
-            func: self.vtable().__call__,
+            func: self.vtable().__call__.unwrap_or(not_callable),
             object: self.clone(),
             argument_count,
             native_source_info: NativeSourceInfo::caller(),
@@ -373,7 +373,7 @@ impl JsObject {
     #[track_caller]
     pub(crate) fn __construct__(&self, argument_count: usize) -> CallValue {
         CallValue::Pending {
-            func: self.vtable().__construct__,
+            func: self.vtable().__construct__.unwrap_or(not_a_constructor),
             object: self.clone(),
             argument_count,
             native_source_info: NativeSourceInfo::caller(),
@@ -405,8 +405,8 @@ pub(crate) const ORDINARY_INTERNAL_METHODS: InternalObjectMethods = InternalObje
     __set__: ordinary_set,
     __delete__: ordinary_delete,
     __own_property_keys__: ordinary_own_property_keys,
-    __call__: non_existent_call,
-    __construct__: non_existent_construct,
+    __call__: None,
+    __construct__: None,
     ordinary_named_get: true,
     ordinary_named_set: true,
     __get_native_property__: |_, _, _| Err(no_native_properties()),
@@ -468,16 +468,11 @@ pub struct InternalObjectMethods {
         fn(&JsObject, &PropertyKey, &mut InternalMethodPropertyContext<'_>) -> JsResult<bool>,
     pub(crate) __own_property_keys__:
         fn(&JsObject, context: &mut Context) -> JsResult<Vec<PropertyKey>>,
-    pub(crate) __call__: fn(
-        &JsObject,
-        argument_count: usize,
-        context: &mut InternalMethodCallContext<'_>,
-    ) -> JsResult<CallValue>,
-    pub(crate) __construct__: fn(
-        &JsObject,
-        argument_count: usize,
-        context: &mut InternalMethodCallContext<'_>,
-    ) -> JsResult<CallValue>,
+    /// `None` for an object that can't be called. A function that throws in its place couldn't tell that, as a function can have
+    /// several addresses.
+    pub(crate) __call__: Option<CallMethod>,
+    /// `None` for an object that is no constructor.
+    pub(crate) __construct__: Option<CallMethod>,
 
     /// Whether an inline cache can answer `[[Get]]` for a property name.
     ///
@@ -526,6 +521,13 @@ pub(crate) enum NameInScope {
     Unknown,
 }
 
+/// An internal method `[[Call]]` or `[[Construct]]`.
+pub(crate) type CallMethod = fn(
+    &JsObject,
+    argument_count: usize,
+    context: &mut InternalMethodCallContext<'_>,
+) -> JsResult<CallValue>;
+
 /// The return value of an internal method (`[[Call]]` or `[[Construct]]`).
 ///
 /// This is done to avoid recursion.
@@ -538,11 +540,7 @@ pub(crate) enum CallValue {
 
     /// Further processing is needed.
     Pending {
-        func: fn(
-            &JsObject,
-            argument_count: usize,
-            context: &mut InternalMethodCallContext<'_>,
-        ) -> JsResult<CallValue>,
+        func: CallMethod,
         object: JsObject,
         argument_count: usize,
         native_source_info: NativeSourceInfo,
@@ -1288,7 +1286,7 @@ fn no_native_properties() -> JsError {
         .into()
 }
 
-fn non_existent_call(
+fn not_callable(
     _obj: &JsObject,
     _argument_count: usize,
     context: &mut InternalMethodCallContext<'_>,
@@ -1299,7 +1297,7 @@ fn non_existent_call(
         .into())
 }
 
-fn non_existent_construct(
+fn not_a_constructor(
     _obj: &JsObject,
     _argument_count: usize,
     context: &mut InternalMethodCallContext<'_>,

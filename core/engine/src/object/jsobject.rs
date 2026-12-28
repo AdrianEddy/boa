@@ -4,8 +4,7 @@
 
 use super::{
     JsPrototype, NativeObject, Object, ObjectData, PrivateName, PropertyMap,
-    internal_methods::{InternalObjectMethods, ORDINARY_INTERNAL_METHODS},
-    shape::RootShape,
+    internal_methods::InternalObjectMethods, shape::RootShape,
 };
 use crate::{
     Context, JsData, JsResult, JsString, JsSymbol, JsValue,
@@ -21,7 +20,6 @@ use crate::{
     value::PreferredType,
 };
 use boa_gc::{self, Finalize, Gc, GcRef, GcRefCell, GcRefMut, StrongHandle, Trace};
-use core::ptr::fn_addr_eq;
 use std::collections::HashSet;
 use std::{
     cell::RefCell,
@@ -1044,10 +1042,7 @@ impl<T: NativeObject> JsObject<T> {
     #[inline]
     #[must_use]
     pub fn is_callable(&self) -> bool {
-        !fn_addr_eq(
-            self.inner.vtable.__call__,
-            ORDINARY_INTERNAL_METHODS.__call__,
-        )
+        self.inner.vtable.__call__.is_some()
     }
 
     /// It determines if Object is a function object with a `[[Construct]]` internal method.
@@ -1059,10 +1054,7 @@ impl<T: NativeObject> JsObject<T> {
     #[inline]
     #[must_use]
     pub fn is_constructor(&self) -> bool {
-        !fn_addr_eq(
-            self.inner.vtable.__construct__,
-            ORDINARY_INTERNAL_METHODS.__construct__,
-        )
+        self.inner.vtable.__construct__.is_some()
     }
 
     pub(crate) fn vtable(&self) -> &'static InternalObjectMethods {

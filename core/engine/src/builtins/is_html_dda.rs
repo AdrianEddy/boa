@@ -35,7 +35,7 @@ pub struct IsHTMLDDA;
 impl JsData for IsHTMLDDA {
     fn internal_methods(&self) -> &'static InternalObjectMethods {
         static IS_HTML_DDA_INTERNAL_METHODS: InternalObjectMethods = InternalObjectMethods {
-            __call__: is_html_dda_call,
+            __call__: Some(is_html_dda_call),
             ..ORDINARY_INTERNAL_METHODS
         };
         &IS_HTML_DDA_INTERNAL_METHODS

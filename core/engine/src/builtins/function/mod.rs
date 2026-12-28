@@ -190,13 +190,13 @@ pub struct OrdinaryFunction {
 impl JsData for OrdinaryFunction {
     fn internal_methods(&self) -> &'static InternalObjectMethods {
         static FUNCTION_METHODS: InternalObjectMethods = InternalObjectMethods {
-            __call__: function_call,
+            __call__: Some(function_call),
             ..ORDINARY_INTERNAL_METHODS
         };
 
         static CONSTRUCTOR_METHODS: InternalObjectMethods = InternalObjectMethods {
-            __call__: function_call,
-            __construct__: function_construct,
+            __call__: Some(function_call),
+            __construct__: Some(function_construct),
             ..ORDINARY_INTERNAL_METHODS
         };
 

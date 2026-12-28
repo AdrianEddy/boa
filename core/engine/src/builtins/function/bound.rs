@@ -21,13 +21,13 @@ pub struct BoundFunction {
 impl JsData for BoundFunction {
     fn internal_methods(&self) -> &'static InternalObjectMethods {
         static CONSTRUCTOR_METHODS: InternalObjectMethods = InternalObjectMethods {
-            __call__: bound_function_exotic_call,
-            __construct__: bound_function_exotic_construct,
+            __call__: Some(bound_function_exotic_call),
+            __construct__: Some(bound_function_exotic_construct),
             ..ORDINARY_INTERNAL_METHODS
         };
 
         static FUNCTION_METHODS: InternalObjectMethods = InternalObjectMethods {
-            __call__: bound_function_exotic_call,
+            __call__: Some(bound_function_exotic_call),
             ..ORDINARY_INTERNAL_METHODS
         };
 
