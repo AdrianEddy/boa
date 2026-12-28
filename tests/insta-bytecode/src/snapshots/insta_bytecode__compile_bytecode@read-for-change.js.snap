@@ -1,0 +1,113 @@
+---
+source: tests/insta-bytecode/src/lib.rs
+expression: output
+input_file: tests/insta-bytecode/scripts/read-for-change.js
+---
+-------------------------- Compiled Output: '<main>' ---------------------------
+Location     Handler      Opcode                            Operands
+  000000                    StoreEmptyObject                  dst:r01
+  000005                    StoreEmptyObject                  dst:r02
+  00000a                    StoreEmptyObject                  dst:r03
+  00000f                    GetFunction                       index:1, dst:r04
+  000018                    SetHomeObject                     function:r04, home:r03
+  000021                    DefineOwnPropertyByName           object:r03, value:r04, name_index:2
+  00002e                    DefineOwnPropertyByName           object:r02, value:r03, name_index:3
+  00003b                    DefineOwnPropertyByName           object:r01, value:r02, name_index:4
+  000048                    StoreEmptyObject                  dst:r02
+  00004d                    DefineOwnPropertyByName           object:r01, value:r02, name_index:5
+  00005a                    PutLexicalValue                   src:r01, binding_index:0
+  000063                    Move                              src:r01, dst:r02
+  00006c                    Move                              src:r02, dst:r04
+  000075                    GetPropertyByName                 dst:r03, value:r04, ic:(name:a entries:())
+  000082                    GetPropertyByName                 dst:r01, value:r03, ic:(name:b entries:())
+  00008f                    Move                              src:r02, dst:r05
+  000098                    GetPropertyByNameForWrite         dst:r04, value:r05, ic:(name:a entries:())
+  0000a5                    GetPropertyByNameForWrite         dst:r03, value:r04, ic:(name:b entries:())
+  0000b2                    StoreOne                          dst:r01
+  0000b7                    SetPropertyByName                 object:r03, value:r01, ic:(name:d entries:())
+  0000c4                    Move                              src:r02, dst:r05
+  0000cd                    StoreLiteral                      index:7, dst:r06
+  0000d6                    GetPropertyByValueForWrite        dst:r04, object:r05, receiver:r05, key:r06
+  0000e7                    Move                              src:r02, dst:r06
+  0000f0                    GetPropertyByName                 dst:r05, value:r06, ic:(name:d entries:())
+  0000fd                    GetPropertyByValueForWrite        dst:r03, object:r04, receiver:r04, key:r05
+  00010e                    GetPropertyByName                 dst:r01, value:r03, ic:(name:e entries:())
+  00011b                    StoreOne                          dst:r04
+  000120                    Add                               lhs:r01, rhs:r04, dst:r01
+  00012d                    SetPropertyByName                 object:r03, value:r01, ic:(name:e entries:())
+  00013a                    Move                              src:r02, dst:r04
+  000143                    GetLengthPropertyForWrite         dst:r03, value:r04, ic:(name:length entries:())
+  000150                    StoreOne                          dst:r01
+  000155                    SetPropertyByName                 object:r03, value:r01, ic:(name:b entries:())
+  000162                    StoreUndefined                    dst:r03
+  000167                    Move                              src:r02, dst:r01
+  000170                    JumpIfNullOrUndefined             value:r01, address:0001d9
+  000179                    Move                              src:r01, dst:r03
+  000182                    GetPropertyByNameForCall          dst:r01, value:r01, ic:(name:a entries:())
+  00018f                    Move                              src:r01, dst:r03
+  000198                    GetPropertyByNameForCall          dst:r01, value:r01, ic:(name:b entries:())
+  0001a5                    Move                              src:r01, dst:r03
+  0001ae                    GetPropertyByName                 dst:r01, value:r01, ic:(name:c entries:())
+  0001bb                    PushFromRegister                  src:r03
+  0001c0                    PushFromRegister                  src:r01
+  0001c5                    Call                              argument_count:0
+  0001ca                    PopIntoRegister                   dst:r01
+  0001cf                    StoreUndefined                    dst:r03
+  0001d4                    Jump                              address:0001de
+  0001d9                    StoreUndefined                    dst:r01
+  0001de                    Move                              src:r02, dst:r04
+  0001e7                    GetLengthPropertyForCall          dst:r03, value:r04, ic:(name:length entries:())
+  0001f4                    GetPropertyByName                 dst:r01, value:r03, ic:(name:c entries:())
+  000201                    JumpIfNullOrUndefined             value:r01, address:000228
+  00020a                    PushFromRegister                  src:r03
+  00020f                    PushFromRegister                  src:r01
+  000214                    Call                              argument_count:0
+  000219                    PopIntoRegister                   dst:r01
+  00021e                    StoreUndefined                    dst:r03
+  000223                    Jump                              address:00022d
+  000228                    StoreUndefined                    dst:r01
+  00022d                    StoreUndefined                    dst:r01
+  000232                    Move                              src:r02, dst:r04
+  00023b                    GetPropertyByNameForWrite         dst:r03, value:r04, ic:(name:a entries:())
+  000248                    JumpIfNullOrUndefined             value:r03, address:000287
+  000251                    Move                              src:r03, dst:r04
+  00025a                    GetPropertyByNameForWrite         dst:r03, value:r03, ic:(name:b entries:())
+  000267                    Move                              src:r03, dst:r04
+  000270                    Move                              src:r03, dst:r01
+  000279                    DeletePropertyByName              object:r01, name_index:2
+  000282                    Jump                              address:00028c
+  000287                    StoreTrue                         dst:r01
+  00028c                    SetAccumulator                    src:r01
+  000291                    CheckReturn                       
+  000292                    Return                            
+
+Register Count: 7, Flags: CodeBlockFlags(HAS_PROTOTYPE_PROPERTY)
+Constants:
+    0000: [STRING] "object"
+    0001: [FUNCTION] name: 'c' (length: 0)
+    0002: [STRING] "c"
+    0003: [STRING] "b"
+    0004: [STRING] "a"
+    0005: [STRING] "length"
+    0006: [STRING] "d"
+    0007: [STRING] "a"
+    0008: [STRING] "e"
+Bindings:
+    0000: object, scope: GlobalDeclarative
+Handlers: <empty>
+Source Map:
+    0000: 108..130: (2, 8)
+    0001: 130..143: (2, 10)
+    0002: 143..143: (3, 1)
+    0003: 143..165: (3, 8)
+    0004: 165..178: (3, 10)
+    0005: 178..196: (3, 1)
+    0006: 196..196: (4, 1)
+    0007: 196..231: (4, 8)
+    0008: 231..253: (4, 20)
+    0009: 253..270: (4, 13)
+    0010: 270..314: (4, 1)
+    0011: 314..336: (5, 8)
+    0012: 336..478: (5, 1)
+    0013: 478..562: (7, 8)
+    0014: 562..652: (8, 1)

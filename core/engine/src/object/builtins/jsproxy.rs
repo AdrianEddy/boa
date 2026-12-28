@@ -5,7 +5,7 @@ use crate::{
     builtins::Proxy,
     js_string,
     native_function::{NativeFunction, NativeFunctionPointer},
-    object::{FunctionObjectBuilder, JsObject},
+    object::{FunctionObjectBuilder, GetForChange, JsObject},
     value::TryFromJs,
 };
 use boa_gc::{Finalize, Trace};
@@ -16,8 +16,8 @@ use boa_gc::{Finalize, Trace};
 /// essential behaviour for an object, like [property accesses][get] or the
 /// [`delete`][delete] operator.
 ///
-/// The only way to construct this type is to use the [`JsProxyBuilder`] type; also
-/// accessible from [`JsProxy::builder`].
+/// This type is constructed by the [`JsProxyBuilder`] type, also accessible from
+/// [`JsProxy::builder`], or from a handler that exists already, by [`JsProxy::with_handler`].
 ///
 /// [get]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Proxy/Proxy/get
 /// [delete]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Proxy/Proxy/deleteProperty
@@ -31,6 +31,26 @@ impl JsProxy {
     /// Creates a new [`JsProxyBuilder`] to easily construct a [`JsProxy`].
     pub fn builder(target: JsObject) -> JsProxyBuilder {
         JsProxyBuilder::new(target)
+    }
+
+    /// Creates a proxy with this handler, like `new Proxy(target, handler)`. Many proxies can share a handler.
+    ///
+    /// For `get_for_change` see [`JsProxyBuilder::get_for_change`].
+    #[must_use]
+    pub fn with_handler(
+        target: JsObject,
+        handler: JsObject,
+        get_for_change: Option<GetForChange>,
+        context: &Context,
+    ) -> Self {
+        let proxy = JsObject::from_proto_and_data_with_shared_shape(
+            context.root_shape(),
+            context.intrinsics().constructors().object().prototype(),
+            Proxy::new(target, handler, get_for_change),
+        )
+        .upcast();
+
+        Self { inner: proxy }
     }
 
     /// Create a [`JsProxy`] from a [`JsObject`], if the object is not a `Proxy` throw a
@@ -133,6 +153,7 @@ pub struct JsProxyBuilder {
     define_property: Option<NativeFunctionPointer>,
     delete_property: Option<NativeFunctionPointer>,
     get: Option<NativeFunctionPointer>,
+    get_for_change: Option<GetForChange>,
     get_own_property_descriptor: Option<NativeFunctionPointer>,
     get_prototype_of: Option<NativeFunctionPointer>,
     has: Option<NativeFunctionPointer>,
@@ -160,6 +181,10 @@ impl std::fmt::Debug for JsProxyBuilder {
                 &self.delete_property.map(|_| NativeFunction),
             )
             .field("get", &self.get.map(|_| NativeFunction))
+            .field(
+                "get_for_change",
+                &self.get_for_change.map(|_| NativeFunction),
+            )
             .field(
                 "get_own_property_descriptor",
                 &self.get_own_property_descriptor.map(|_| NativeFunction),
@@ -195,6 +220,7 @@ impl JsProxyBuilder {
             define_property: None,
             delete_property: None,
             get: None,
+            get_for_change: None,
             get_own_property_descriptor: None,
             get_prototype_of: None,
             has: None,
@@ -278,6 +304,17 @@ impl JsProxyBuilder {
     #[inline]
     pub fn get(mut self, get: NativeFunctionPointer) -> Self {
         self.get = Some(get);
+        self
+    }
+
+    /// Sets the native function that is asked in the place of the `get` trap when a script reads a property
+    /// [to change its value][crate::object::ReadForChange]. Without it the trap is asked for these reads too.
+    ///
+    /// It is no trap of the handler: no script can see it, and the handler's `get` isn't looked up for such a read. Its answer is
+    /// checked against the target like the trap's.
+    #[inline]
+    pub fn get_for_change(mut self, get_for_change: GetForChange) -> Self {
+        self.get_for_change = Some(get_for_change);
         self
     }
 
@@ -524,14 +561,12 @@ impl JsProxyBuilder {
                 .js_expect("new object should be writable")?;
         }
 
-        let proxy = JsObject::from_proto_and_data_with_shared_shape(
-            context.root_shape(),
-            context.intrinsics().constructors().object().prototype(),
-            Proxy::new(self.target, handler),
-        )
-        .upcast();
-
-        Ok(JsProxy { inner: proxy })
+        Ok(JsProxy::with_handler(
+            self.target,
+            handler,
+            self.get_for_change,
+            context,
+        ))
     }
 
     /// Builds a [`JsObject`] of kind [`Proxy`] and a [`JsFunction`] that, when

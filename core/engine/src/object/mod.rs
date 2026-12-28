@@ -38,6 +38,7 @@ mod jsobject;
 mod native_properties;
 mod operations;
 mod property_map;
+mod read_for_change;
 
 pub mod shape;
 
@@ -47,6 +48,7 @@ pub use datatypes::JsData;
 pub use dynamic_properties::{DynamicObjectTemplate, DynamicProperties};
 pub use jsobject::*;
 pub use native_properties::{NativeObjectTemplate, NativeProperties};
+pub use read_for_change::{GetForChange, ReadForChange};
 
 /// Const `constructor`, usually set on prototypes as a key to point to their respective constructor object.
 pub const CONSTRUCTOR: JsString = js_string!("constructor");

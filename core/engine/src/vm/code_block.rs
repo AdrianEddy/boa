@@ -653,7 +653,27 @@ impl CodeBlock {
                 value,
                 ic_index,
             }
+            | Instruction::GetLengthPropertyForWrite {
+                dst,
+                value,
+                ic_index,
+            }
+            | Instruction::GetLengthPropertyForCall {
+                dst,
+                value,
+                ic_index,
+            }
             | Instruction::GetPropertyByName {
+                dst,
+                value,
+                ic_index,
+            }
+            | Instruction::GetPropertyByNameForWrite {
+                dst,
+                value,
+                ic_index,
+            }
+            | Instruction::GetPropertyByNameForCall {
                 dst,
                 value,
                 ic_index,
@@ -688,6 +708,18 @@ impl CodeBlock {
                 format!("object:{object}, receiver:{receiver}, value:{value}, ic:{ic}")
             }
             Instruction::GetPropertyByValue {
+                dst,
+                key,
+                receiver,
+                object,
+            }
+            | Instruction::GetPropertyByValueForWrite {
+                dst,
+                key,
+                receiver,
+                object,
+            }
+            | Instruction::GetPropertyByValueForCall {
                 dst,
                 key,
                 receiver,
@@ -932,13 +964,7 @@ impl CodeBlock {
             | Instruction::Reserved50
             | Instruction::Reserved51
             | Instruction::Reserved52
-            | Instruction::Reserved53
-            | Instruction::Reserved54
-            | Instruction::Reserved55
-            | Instruction::Reserved56
-            | Instruction::Reserved57
-            | Instruction::Reserved58
-            | Instruction::Reserved59 => unreachable!("Reserved opcodes are unreachable"),
+            | Instruction::Reserved53 => unreachable!("Reserved opcodes are unreachable"),
         }
     }
 }

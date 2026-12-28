@@ -22,7 +22,7 @@ use crate::{
     js_string,
     native_function::NativeFunction,
     object::{
-        JsData, JsFunction, JsObject, JsPrototype,
+        GetForChange, JsData, JsFunction, JsObject, JsPrototype,
         internal_methods::{
             CallValue, InternalMethodPropertyContext, InternalObjectMethods,
             ORDINARY_INTERNAL_METHODS, is_compatible_property_descriptor,
@@ -36,11 +36,16 @@ use crate::{
 };
 use boa_gc::{Finalize, GcRefCell, Trace};
 use rustc_hash::FxHashSet;
+
 /// Javascript `Proxy` object.
 #[derive(Debug, Clone, Trace, Finalize)]
 pub struct Proxy {
     // (target, handler)
     data: Option<(JsObject, JsObject)>,
+
+    // Not a trap of the handler, where a script could see it or put one.
+    #[unsafe_ignore_trace]
+    get_for_change: Option<GetForChange>,
 }
 
 impl JsData for Proxy {
@@ -137,9 +142,14 @@ impl BuiltInConstructor for Proxy {
 }
 
 impl Proxy {
-    pub(crate) fn new(target: JsObject, handler: JsObject) -> Self {
+    pub(crate) fn new(
+        target: JsObject,
+        handler: JsObject,
+        get_for_change: Option<GetForChange>,
+    ) -> Self {
         Self {
             data: Some((target, handler)),
+            get_for_change,
         }
     }
 
@@ -186,7 +196,7 @@ impl Proxy {
         let p = JsObject::from_proto_and_data_with_shared_shape(
             context.root_shape(),
             context.intrinsics().constructors().object().prototype(),
-            Self::new(target.clone(), handler.clone()),
+            Self::new(target.clone(), handler.clone(), None),
         )
         .upcast();
 
@@ -807,24 +817,32 @@ pub(crate) fn proxy_exotic_get(
     // 2. If handler is null, throw a TypeError exception.
     // 3. Assert: Type(handler) is Object.
     // 4. Let target be O.[[ProxyTarget]].
-    let (target, handler) = obj
+    let proxy = obj
         .downcast_ref::<Proxy>()
-        .js_expect("Proxy object internal internal method called on non-proxy object")?
-        .try_data()?;
+        .js_expect("Proxy object internal internal method called on non-proxy object")?;
+    let (target, handler) = proxy.try_data()?;
+    let get_for_change = proxy.get_for_change;
+    drop(proxy);
 
-    // 5. Let trap be ? GetMethod(handler, "get").
-    let Some(trap) = handler.get_method(js_string!("get"), context)? else {
-        // 6. If trap is undefined, then
-        // a. Return ? target.[[Get]](P, Receiver).
-        return target.__get__(key, receiver, context);
+    let trap_result = if let Some(change) = context.change()
+        && let Some(get_for_change) = get_for_change
+    {
+        get_for_change(&target, key, &receiver, change, context)?
+    } else {
+        // 5. Let trap be ? GetMethod(handler, "get").
+        let Some(trap) = handler.get_method(js_string!("get"), context)? else {
+            // 6. If trap is undefined, then
+            // a. Return ? target.[[Get]](P, Receiver).
+            return target.__get__(key, receiver, context);
+        };
+
+        // 7. Let trapResult be ? Call(trap, handler, « target, P, Receiver »).
+        trap.call(
+            &handler.into(),
+            &[target.clone().into(), key.clone().into(), receiver],
+            context,
+        )?
     };
-
-    // 7. Let trapResult be ? Call(trap, handler, « target, P, Receiver »).
-    let trap_result = trap.call(
-        &handler.into(),
-        &[target.clone().into(), key.clone().into(), receiver],
-        context,
-    )?;
 
     // 8. Let targetDesc be ? target.[[GetOwnProperty]](P).
     let target_desc = target.__get_own_property__(key, context)?;

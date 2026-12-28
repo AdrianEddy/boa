@@ -8,7 +8,7 @@
 use std::ops::{Deref, DerefMut};
 
 use super::{
-    JsPrototype, PROTOTYPE,
+    JsPrototype, PROTOTYPE, ReadForChange,
     shape::slot::{Slot, SlotAttributes},
 };
 use crate::{
@@ -28,15 +28,30 @@ pub(crate) mod string;
 pub(crate) struct InternalMethodPropertyContext<'ctx> {
     context: &'ctx mut Context,
     slot: Slot,
+    change: Option<ReadForChange>,
 }
 
 impl<'ctx> InternalMethodPropertyContext<'ctx> {
     /// Create a new [`InternalMethodPropertyContext`].
     pub(crate) fn new(context: &'ctx mut Context) -> Self {
+        Self::for_change(context, None)
+    }
+
+    /// The same for a `[[Get]]` whose result a script is going to change.
+    #[inline]
+    pub(crate) fn for_change(context: &'ctx mut Context, change: Option<ReadForChange>) -> Self {
         Self {
             context,
             slot: Slot::new(),
+            change,
         }
+    }
+
+    /// What the script is going to do with the result of this `[[Get]]`. It holds along the prototypes and for the target of a
+    /// proxy, and for nothing that runs meanwhile.
+    #[inline]
+    pub(crate) const fn change(&self) -> Option<ReadForChange> {
+        self.change
     }
 
     /// Gets the [`Slot`] associated with this [`InternalMethodPropertyContext`].

@@ -1139,6 +1139,32 @@ generate_opcodes! {
         ic_index: IndexOperand
     },
 
+    /// `GetLengthProperty` for a value whose member is going to be written, like `object.length.member = value`.
+    ///
+    /// - Operands:
+    ///   - ic_index: `IndexOperand`
+    /// - Registers:
+    ///   - Input: value
+    ///   - Output: dst
+    GetLengthPropertyForWrite {
+        dst: RegisterOperand,
+        value: RegisterOperand,
+        ic_index: IndexOperand
+    },
+
+    /// `GetLengthProperty` for a value whose member is going to be called, like `object.length.member()`.
+    ///
+    /// - Operands:
+    ///   - ic_index: `IndexOperand`
+    /// - Registers:
+    ///   - Input: value
+    ///   - Output: dst
+    GetLengthPropertyForCall {
+        dst: RegisterOperand,
+        value: RegisterOperand,
+        ic_index: IndexOperand
+    },
+
     /// Get a property by name from an object.
     ///
     /// Like `object.name`
@@ -1149,6 +1175,32 @@ generate_opcodes! {
     ///   - Input: value
     ///   - Output: dst
     GetPropertyByName {
+        dst: RegisterOperand,
+        value: RegisterOperand,
+        ic_index: IndexOperand
+    },
+
+    /// `GetPropertyByName` for a value whose member is going to be written, like `object.name.member = value`.
+    ///
+    /// - Operands:
+    ///   - ic_index: `IndexOperand`
+    /// - Registers:
+    ///   - Input: value
+    ///   - Output: dst
+    GetPropertyByNameForWrite {
+        dst: RegisterOperand,
+        value: RegisterOperand,
+        ic_index: IndexOperand
+    },
+
+    /// `GetPropertyByName` for a value whose member is going to be called, like `object.name.member()`.
+    ///
+    /// - Operands:
+    ///   - ic_index: `IndexOperand`
+    /// - Registers:
+    ///   - Input: value
+    ///   - Output: dst
+    GetPropertyByNameForCall {
         dst: RegisterOperand,
         value: RegisterOperand,
         ic_index: IndexOperand
@@ -1178,6 +1230,30 @@ generate_opcodes! {
     ///   - Input: object, receiver, key
     ///   - Output: dst
     GetPropertyByValue {
+        dst: RegisterOperand,
+        key: RegisterOperand,
+        receiver: RegisterOperand,
+        object: RegisterOperand
+    },
+
+    /// `GetPropertyByValue` for a value whose member is going to be written, like `object[key].member = value`.
+    ///
+    /// - Registers:
+    ///   - Input: object, receiver, key
+    ///   - Output: dst
+    GetPropertyByValueForWrite {
+        dst: RegisterOperand,
+        key: RegisterOperand,
+        receiver: RegisterOperand,
+        object: RegisterOperand
+    },
+
+    /// `GetPropertyByValue` for a value whose member is going to be called, like `object[key].member()`.
+    ///
+    /// - Registers:
+    ///   - Input: object, receiver, key
+    ///   - Output: dst
+    GetPropertyByValueForCall {
         dst: RegisterOperand,
         key: RegisterOperand,
         receiver: RegisterOperand,
@@ -2254,18 +2330,6 @@ generate_opcodes! {
     Reserved52 => Reserved,
     /// Reserved [`Opcode`].
     Reserved53 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved54 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved55 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved56 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved57 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved58 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved59 => Reserved,
     /// Declare `var` type variable during eval declaration instantiation.
     ///
     /// - Operands:

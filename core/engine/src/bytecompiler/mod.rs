@@ -29,6 +29,7 @@ mod function;
 mod generator;
 mod jump_control;
 mod module;
+mod purpose;
 mod register;
 mod statement;
 mod utils;
@@ -43,6 +44,7 @@ use crate::{
     JsBigInt, JsStr, JsString, SourceText, SpannedSourceText,
     builtins::function::{ThisMode, arguments::MappedArguments},
     js_string,
+    object::ReadForChange,
     vm::{
         CallFrame, CodeBlock, CodeBlockFlags, Constant, GeneratorResumeKind, GlobalFunctionBinding,
         Handler, InlineCache,
@@ -78,6 +80,7 @@ use boa_gc::Gc;
 use boa_interner::{Interner, Sym};
 use boa_macros::js_str;
 use boa_string::StaticJsStrings;
+use purpose::Purpose;
 use rustc_hash::FxHashMap;
 use thin_vec::ThinVec;
 
@@ -1011,6 +1014,16 @@ impl<'ctx> ByteCompiler<'ctx> {
         }
     }
 
+    /// Adds an inline cache for a property with this name.
+    fn push_inline_cache(&mut self, name: Sym) -> u32 {
+        let name_index = self.get_or_insert_name(name);
+        let Constant::String(ref name) = self.constants[name_index as usize] else {
+            unreachable!("there should be a string at index")
+        };
+        self.ic.push(InlineCache::new(name.clone()));
+        self.ic.len() as u32 - 1
+    }
+
     fn emit_get_property_by_name(
         &mut self,
         dst: &Register,
@@ -1018,13 +1031,7 @@ impl<'ctx> ByteCompiler<'ctx> {
         value: &Register,
         ident: Sym,
     ) {
-        let ic_index = self.ic.len() as u32;
-
-        let name_index = self.get_or_insert_name(ident);
-        let Constant::String(ref name) = self.constants[name_index as usize].clone() else {
-            unreachable!("there should be a string at index")
-        };
-        self.ic.push(InlineCache::new(name.clone()));
+        let ic_index = self.push_inline_cache(ident);
 
         if let Some(receiver) = receiver {
             self.bytecode.emit_get_property_by_name_with_this(
@@ -1033,7 +1040,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                 value.variable(),
                 ic_index.into(),
             );
-        } else if name == &StaticJsStrings::LENGTH {
+        } else if self.ic[ic_index as usize].name == StaticJsStrings::LENGTH {
             self.bytecode.emit_get_length_property(
                 dst.variable(),
                 value.variable(),
@@ -1048,6 +1055,66 @@ impl<'ctx> ByteCompiler<'ctx> {
         }
     }
 
+    /// Emits the read of `object[field]`. `change` says what the script is about to do with the value.
+    fn emit_get_member(
+        &mut self,
+        dst: &Register,
+        object: &Register,
+        field: &PropertyAccessField,
+        change: Option<ReadForChange>,
+    ) {
+        match field {
+            PropertyAccessField::Const(ident) => {
+                let Some(change) = change else {
+                    return self.emit_get_property_by_name(dst, None, object, ident.sym());
+                };
+                let ic_index = self.push_inline_cache(ident.sym());
+                let is_length = self.ic[ic_index as usize].name == StaticJsStrings::LENGTH;
+                let emit = match (change, is_length) {
+                    (ReadForChange::Write, false) => {
+                        BytecodeEmitter::emit_get_property_by_name_for_write
+                    }
+                    (ReadForChange::Write, true) => {
+                        BytecodeEmitter::emit_get_length_property_for_write
+                    }
+                    (ReadForChange::Call, false) => {
+                        BytecodeEmitter::emit_get_property_by_name_for_call
+                    }
+                    (ReadForChange::Call, true) => {
+                        BytecodeEmitter::emit_get_length_property_for_call
+                    }
+                };
+                emit(
+                    &mut self.bytecode,
+                    dst.variable(),
+                    object.variable(),
+                    ic_index.into(),
+                );
+            }
+            PropertyAccessField::Expr(expr) => {
+                let key = self.register_allocator.alloc();
+                self.compile_expr(expr, &key);
+                let emit = match change {
+                    None => BytecodeEmitter::emit_get_property_by_value,
+                    Some(ReadForChange::Write) => {
+                        BytecodeEmitter::emit_get_property_by_value_for_write
+                    }
+                    Some(ReadForChange::Call) => {
+                        BytecodeEmitter::emit_get_property_by_value_for_call
+                    }
+                };
+                emit(
+                    &mut self.bytecode,
+                    dst.variable(),
+                    key.variable(),
+                    object.variable(),
+                    object.variable(),
+                );
+                self.register_allocator.dealloc(key);
+            }
+        }
+    }
+
     fn emit_set_property_by_name(
         &mut self,
         value: &Register,
@@ -1055,13 +1122,7 @@ impl<'ctx> ByteCompiler<'ctx> {
         object: &Register,
         ident: Sym,
     ) {
-        let ic_index = self.ic.len() as u32;
-
-        let name_index = self.get_or_insert_name(ident);
-        let Constant::String(ref name) = self.constants[name_index as usize].clone() else {
-            unreachable!("there should be a string at index")
-        };
-        self.ic.push(InlineCache::new(name.clone()));
+        let ic_index = self.push_inline_cache(ident);
 
         if let Some(receiver) = receiver {
             self.bytecode.emit_set_property_by_name_with_this(
@@ -1491,22 +1552,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                     let object = compiler.register_allocator.alloc();
                     compiler.compile_expr(access.target(), &object);
 
-                    match access.field() {
-                        PropertyAccessField::Const(ident) => {
-                            compiler.emit_get_property_by_name(dst, None, &object, ident.sym());
-                        }
-                        PropertyAccessField::Expr(expr) => {
-                            let key = compiler.register_allocator.alloc();
-                            compiler.compile_expr(expr, &key);
-                            compiler.bytecode.emit_get_property_by_value(
-                                dst.variable(),
-                                key.variable(),
-                                object.variable(),
-                                object.variable(),
-                            );
-                            compiler.register_allocator.dealloc(key);
-                        }
-                    }
+                    compiler.emit_get_member(dst, &object, access.field(), None);
                     compiler.register_allocator.dealloc(object);
                 }
                 PropertyAccess::Private(access) => {
@@ -1599,14 +1645,14 @@ impl<'ctx> ByteCompiler<'ctx> {
                 PropertyAccess::Simple(access) => match access.field() {
                     PropertyAccessField::Const(name) => {
                         let object = self.register_allocator.alloc();
-                        self.compile_expr(access.target(), &object);
+                        self.compile_object(access.target(), Some(ReadForChange::Write), &object);
                         let value = expr_fn(self);
                         self.emit_set_property_by_name(value, None, &object, name.sym());
                         self.register_allocator.dealloc(object);
                     }
                     PropertyAccessField::Expr(expr) => {
                         let object = self.register_allocator.alloc();
-                        self.compile_expr(access.target(), &object);
+                        self.compile_object(access.target(), Some(ReadForChange::Write), &object);
 
                         let key = self.register_allocator.alloc();
                         self.compile_expr(expr, &key);
@@ -1690,12 +1736,12 @@ impl<'ctx> ByteCompiler<'ctx> {
                 PropertyAccess::Simple(access) => match access.field() {
                     PropertyAccessField::Const(name) => {
                         let index = self.get_or_insert_name(name.sym());
-                        self.compile_expr(access.target(), dst);
+                        self.compile_object(access.target(), Some(ReadForChange::Write), dst);
                         self.bytecode
                             .emit_delete_property_by_name(dst.variable(), index.into());
                     }
                     PropertyAccessField::Expr(expr) => {
-                        self.compile_expr(access.target(), dst);
+                        self.compile_object(access.target(), Some(ReadForChange::Write), dst);
                         let key = self.register_allocator.alloc();
                         self.compile_expr(expr, &key);
                         self.bytecode
@@ -1871,6 +1917,34 @@ impl<'ctx> ByteCompiler<'ctx> {
         self.register_allocator.dealloc(reg);
     }
 
+    /// Compiles the object of a member. If that is a member itself and the first one is written or called, its property is read
+    /// for the change.
+    fn compile_object(
+        &mut self,
+        object: &Expression,
+        change: Option<ReadForChange>,
+        dst: &Register,
+    ) {
+        let Some(change) = change else {
+            return self.compile_expr(object, dst);
+        };
+        let purpose = Purpose::Object(change);
+        match object.flatten() {
+            Expression::PropertyAccess(access @ PropertyAccess::Simple(member)) => {
+                let mut compiler = self.position_guard(member.field());
+                let this = compiler.register_allocator.alloc();
+                compiler.compile_access_preserve_this(access, purpose, &this, dst);
+                compiler.register_allocator.dealloc(this);
+            }
+            Expression::Optional(optional) => {
+                let this = self.register_allocator.alloc();
+                self.compile_optional_preserve_this(optional, purpose, &this, dst);
+                self.register_allocator.dealloc(this);
+            }
+            object => self.compile_expr(object, dst),
+        }
+    }
+
     /// Compile a property access expression, prepending `this` to the property value in the stack.
     ///
     /// This compiles the access in a way that the state of the stack after executing the property
@@ -1884,29 +1958,14 @@ impl<'ctx> ByteCompiler<'ctx> {
     fn compile_access_preserve_this(
         &mut self,
         access: &PropertyAccess,
+        purpose: Purpose,
         this: &Register,
         dst: &Register,
     ) {
         match access {
             PropertyAccess::Simple(access) => {
-                self.compile_expr(access.target(), this);
-
-                match access.field() {
-                    PropertyAccessField::Const(ident) => {
-                        self.emit_get_property_by_name(dst, None, this, ident.sym());
-                    }
-                    PropertyAccessField::Expr(field) => {
-                        let key = self.register_allocator.alloc();
-                        self.compile_expr(field, &key);
-                        self.bytecode.emit_get_property_by_value(
-                            dst.variable(),
-                            key.variable(),
-                            this.variable(),
-                            this.variable(),
-                        );
-                        self.register_allocator.dealloc(key);
-                    }
-                }
+                self.compile_object(access.target(), purpose.of_object().change(), this);
+                self.emit_get_member(dst, this, access.field(), purpose.change());
             }
             PropertyAccess::Private(access) => {
                 self.compile_expr(access.target(), this);
@@ -1954,16 +2013,20 @@ impl<'ctx> ByteCompiler<'ctx> {
     fn compile_optional_preserve_this(
         &mut self,
         optional: &Optional,
+        purpose: Purpose,
         this: &Register,
         value: &Register,
     ) {
         let mut jumps = Vec::with_capacity(optional.chain().len());
+        let purposes = purpose.along(optional);
 
         match optional.target().flatten() {
             Expression::PropertyAccess(access) => {
-                self.compile_access_preserve_this(access, this, value);
+                self.compile_access_preserve_this(access, purposes[0], this, value);
             }
-            Expression::Optional(opt) => self.compile_optional_preserve_this(opt, this, value),
+            Expression::Optional(opt) => {
+                self.compile_optional_preserve_this(opt, purposes[0], this, value);
+            }
             expr => {
                 self.bytecode.emit_store_undefined(this.variable());
                 self.compile_expr(expr, value);
@@ -1978,13 +2041,13 @@ impl<'ctx> ByteCompiler<'ctx> {
             .expect("chain must have at least one element");
         assert!(first.shorted());
 
-        self.compile_optional_item_kind(first.kind(), this, value);
+        self.compile_optional_item_kind(first.kind(), purposes[1], this, value);
 
-        for item in rest {
+        for (i, item) in rest.iter().enumerate() {
             if item.shorted() {
                 jumps.push(self.jump_if_null_or_undefined(value));
             }
-            self.compile_optional_item_kind(item.kind(), this, value);
+            self.compile_optional_item_kind(item.kind(), purposes[i + 2], this, value);
         }
 
         let skip_undef = self.jump();
@@ -2007,14 +2070,15 @@ impl<'ctx> ByteCompiler<'ctx> {
         let this = self.register_allocator.alloc();
 
         let mut jumps = Vec::with_capacity(optional.chain().len());
+        let purposes = Purpose::Delete.along(optional);
 
         // Compile the target expression (base of the chain).
         match optional.target().flatten() {
             Expression::PropertyAccess(access) => {
-                self.compile_access_preserve_this(access, &this, &value);
+                self.compile_access_preserve_this(access, purposes[0], &this, &value);
             }
             Expression::Optional(opt) => {
-                self.compile_optional_preserve_this(opt, &this, &value);
+                self.compile_optional_preserve_this(opt, purposes[0], &this, &value);
             }
             expr => {
                 self.bytecode.emit_store_undefined(this.variable());
@@ -2037,7 +2101,7 @@ impl<'ctx> ByteCompiler<'ctx> {
             self.compile_optional_delete_final(first.kind(), &this, &value, dst);
         } else {
             // Not the last — emit a regular get.
-            self.compile_optional_item_kind(first.kind(), &this, &value);
+            self.compile_optional_item_kind(first.kind(), purposes[1], &this, &value);
 
             for (i, item) in rest.iter().enumerate() {
                 if item.shorted() {
@@ -2047,7 +2111,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                     // Last item — emit delete.
                     self.compile_optional_delete_final(item.kind(), &this, &value, dst);
                 } else {
-                    self.compile_optional_item_kind(item.kind(), &this, &value);
+                    self.compile_optional_item_kind(item.kind(), purposes[i + 2], &this, &value);
                 }
             }
         }
@@ -2099,7 +2163,7 @@ impl<'ctx> ByteCompiler<'ctx> {
             }
             OptionalOperationKind::Call { .. } => {
                 // `delete obj?.method()` — evaluate the call, then return true.
-                self.compile_optional_item_kind(kind, this, value);
+                self.compile_optional_item_kind(kind, Purpose::Value, this, value);
                 self.bytecode.emit_store_true(dst.variable());
             }
         }
@@ -2121,31 +2185,19 @@ impl<'ctx> ByteCompiler<'ctx> {
     ///   is not null or undefined (if the operator `?.` was used).
     /// - This assumes that the state of the stack before compiling is `...rest, this, value`,
     ///   since the operation compiled by this function could be a call.
+    ///
+    /// `purpose` is that of the result.
     fn compile_optional_item_kind(
         &mut self,
         kind: &OptionalOperationKind,
+        purpose: Purpose,
         this: &Register,
         value: &Register,
     ) {
         match kind {
             OptionalOperationKind::SimplePropertyAccess { field } => {
                 self.bytecode.emit_move(this.variable(), value.variable());
-                match field {
-                    PropertyAccessField::Const(name) => {
-                        self.emit_get_property_by_name(value, None, value, name.sym());
-                    }
-                    PropertyAccessField::Expr(expr) => {
-                        let key = self.register_allocator.alloc();
-                        self.compile_expr(expr, &key);
-                        self.bytecode.emit_get_property_by_value(
-                            value.variable(),
-                            key.variable(),
-                            value.variable(),
-                            value.variable(),
-                        );
-                        self.register_allocator.dealloc(key);
-                    }
-                }
+                self.emit_get_member(value, value, field, purpose.change());
             }
             OptionalOperationKind::PrivatePropertyAccess { field } => {
                 self.bytecode.emit_move(this.variable(), value.variable());
@@ -2685,7 +2737,7 @@ impl<'ctx> ByteCompiler<'ctx> {
             Expression::PropertyAccess(access) if kind == CallKind::Call => {
                 let this = self.register_allocator.alloc();
                 let dst = self.register_allocator.alloc();
-                self.compile_access_preserve_this(access, &this, &dst);
+                self.compile_access_preserve_this(access, Purpose::Callee, &this, &dst);
                 self.push_from_register(&this);
                 self.push_from_register(&dst);
                 self.register_allocator.dealloc(this);
@@ -2694,7 +2746,7 @@ impl<'ctx> ByteCompiler<'ctx> {
             Expression::Optional(opt) if kind == CallKind::Call => {
                 let this = self.register_allocator.alloc();
                 let dst = self.register_allocator.alloc();
-                self.compile_optional_preserve_this(opt, &this, &dst);
+                self.compile_optional_preserve_this(opt, Purpose::Callee, &this, &dst);
                 self.push_from_register(&this);
                 self.push_from_register(&dst);
                 self.register_allocator.dealloc(this);

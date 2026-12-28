@@ -2,6 +2,7 @@ use crate::{
     bytecompiler::{
         Access, BindingAccessOpcode, BindingKind, ByteCompiler, Label, Register, ToJsString,
     },
+    object::ReadForChange,
     vm::opcode::BindingOpcode,
 };
 use boa_ast::{
@@ -186,7 +187,11 @@ impl ByteCompiler<'_> {
                     PropertyAccess::Simple(access) => match access.field() {
                         PropertyAccessField::Const(name) => {
                             let object = compiler.register_allocator.alloc();
-                            compiler.compile_expr(access.target(), &object);
+                            compiler.compile_object(
+                                access.target(),
+                                Some(ReadForChange::Write),
+                                &object,
+                            );
 
                             compiler.emit_get_property_by_name(dst, None, &object, name.sym());
 
@@ -198,7 +203,11 @@ impl ByteCompiler<'_> {
                         }
                         PropertyAccessField::Expr(expr) => {
                             let object = compiler.register_allocator.alloc();
-                            compiler.compile_expr(access.target(), &object);
+                            compiler.compile_object(
+                                access.target(),
+                                Some(ReadForChange::Write),
+                                &object,
+                            );
 
                             let key = compiler.register_allocator.alloc();
                             compiler.compile_expr(expr, &key);

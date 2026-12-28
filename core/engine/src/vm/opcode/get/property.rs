@@ -2,12 +2,27 @@ use boa_string::StaticJsStrings;
 
 use crate::{
     Context, JsResult, JsValue, js_string,
-    object::{internal_methods::InternalMethodPropertyContext, shape::slot::SlotAttributes},
+    object::{
+        ReadForChange, internal_methods::InternalMethodPropertyContext, shape::slot::SlotAttributes,
+    },
     property::PropertyKey,
     vm::opcode::{IndexOperand, Operation, RegisterOperand},
 };
 
-fn get_by_name<const LENGTH: bool>(
+/// What the value is read for. An instruction says it as a constant, so that no read has to ask.
+const VALUE: u8 = 0;
+const WRITE: u8 = 1;
+const CALL: u8 = 2;
+
+const fn change(reason: u8) -> Option<ReadForChange> {
+    match reason {
+        WRITE => Some(ReadForChange::Write),
+        CALL => Some(ReadForChange::Call),
+        _ => None,
+    }
+}
+
+fn get_by_name<const LENGTH: bool, const REASON: u8>(
     (dst, object, receiver, index): (RegisterOperand, &JsValue, &JsValue, IndexOperand),
     context: &mut Context,
 ) -> JsResult<()> {
@@ -74,7 +89,7 @@ fn get_by_name<const LENGTH: bool>(
 
     let key: PropertyKey = ic.name.clone().into();
 
-    let context = &mut InternalMethodPropertyContext::new(context);
+    let context = &mut InternalMethodPropertyContext::for_change(context, change(REASON));
     let result = object.__get__(&key, receiver.clone(), context)?;
 
     // Cache the property.
@@ -90,7 +105,7 @@ fn get_by_name<const LENGTH: bool>(
     Ok(())
 }
 
-fn get_by_value<const PUSH_KEY: bool>(
+fn get_by_value<const PUSH_KEY: bool, const REASON: u8>(
     (dst, key, receiver, object): (
         RegisterOperand,
         RegisterOperand,
@@ -156,7 +171,7 @@ fn get_by_value<const PUSH_KEY: bool>(
     let result = object.__get__(
         &key_value,
         receiver.clone(),
-        &mut InternalMethodPropertyContext::new(context),
+        &mut InternalMethodPropertyContext::for_change(context, change(REASON)),
     )?;
 
     if PUSH_KEY {
@@ -176,7 +191,7 @@ impl GetLengthProperty {
         context: &mut Context,
     ) -> JsResult<()> {
         let object = context.vm.get_register(object.into()).clone();
-        get_by_name::<true>((dst, &object, &object, index), context)
+        get_by_name::<true, VALUE>((dst, &object, &object, index), context)
     }
 }
 
@@ -200,7 +215,7 @@ impl GetPropertyByName {
         context: &mut Context,
     ) -> JsResult<()> {
         let object = context.vm.get_register(object.into()).clone();
-        get_by_name::<false>((dst, &object, &object, index), context)
+        get_by_name::<false, VALUE>((dst, &object, &object, index), context)
     }
 }
 
@@ -230,7 +245,7 @@ impl GetPropertyByNameWithThis {
     ) -> JsResult<()> {
         let receiver = context.vm.get_register(receiver.into()).clone();
         let object = context.vm.get_register(value.into()).clone();
-        get_by_name::<false>((dst, &object, &receiver, index), context)
+        get_by_name::<false, VALUE>((dst, &object, &receiver, index), context)
     }
 }
 
@@ -258,7 +273,7 @@ impl GetPropertyByValue {
         ),
         context: &mut Context,
     ) -> JsResult<()> {
-        get_by_value::<false>(args, context)
+        get_by_value::<false, VALUE>(args, context)
     }
 }
 
@@ -286,7 +301,7 @@ impl GetPropertyByValuePush {
         ),
         context: &mut Context,
     ) -> JsResult<()> {
-        get_by_value::<true>(args, context)
+        get_by_value::<true, VALUE>(args, context)
     }
 }
 
@@ -295,3 +310,90 @@ impl Operation for GetPropertyByValuePush {
     const INSTRUCTION: &'static str = "INST - GetPropertyByValuePush";
     const COST: u8 = 4;
 }
+
+type ByName = (RegisterOperand, RegisterOperand, IndexOperand);
+type ByValue = (
+    RegisterOperand,
+    RegisterOperand,
+    RegisterOperand,
+    RegisterOperand,
+);
+
+#[inline(always)]
+fn get_for_change<const LENGTH: bool, const REASON: u8>(
+    (dst, object, index): ByName,
+    context: &mut Context,
+) -> JsResult<()> {
+    let object = context.vm.get_register(object.into()).clone();
+    get_by_name::<LENGTH, REASON>((dst, &object, &object, index), context)
+}
+
+macro_rules! implement_get_for_change {
+    ($name:ident, $plain:literal, $change:literal, $operands:ty, $get:expr) => {
+        #[doc= concat!("`", stringify!($name), "` implements the Opcode Operation for `Opcode::", stringify!($name), "`
+")]
+        #[doc= "
+"]
+        #[doc= "Operation:
+"]
+        #[doc= concat!(" - `", $plain, "` for a value that has a member which is going to be ", $change, ".")]
+        #[derive(Debug, Clone, Copy)]
+        pub(crate) struct $name;
+
+        impl $name {
+            #[inline(always)]
+            pub(crate) fn operation(operands: $operands, context: &mut Context) -> JsResult<()> {
+                $get(operands, context)
+            }
+        }
+
+        impl Operation for $name {
+            const NAME: &'static str = stringify!($name);
+            const INSTRUCTION: &'static str = concat!("INST - ", stringify!($name));
+            const COST: u8 = 4;
+        }
+    };
+}
+
+implement_get_for_change!(
+    GetLengthPropertyForWrite,
+    "GetLengthProperty",
+    "written",
+    ByName,
+    get_for_change::<true, WRITE>
+);
+implement_get_for_change!(
+    GetLengthPropertyForCall,
+    "GetLengthProperty",
+    "called",
+    ByName,
+    get_for_change::<true, CALL>
+);
+implement_get_for_change!(
+    GetPropertyByNameForWrite,
+    "GetPropertyByName",
+    "written",
+    ByName,
+    get_for_change::<false, WRITE>
+);
+implement_get_for_change!(
+    GetPropertyByNameForCall,
+    "GetPropertyByName",
+    "called",
+    ByName,
+    get_for_change::<false, CALL>
+);
+implement_get_for_change!(
+    GetPropertyByValueForWrite,
+    "GetPropertyByValue",
+    "written",
+    ByValue,
+    get_by_value::<false, WRITE>
+);
+implement_get_for_change!(
+    GetPropertyByValueForCall,
+    "GetPropertyByValue",
+    "called",
+    ByValue,
+    get_by_value::<false, CALL>
+);

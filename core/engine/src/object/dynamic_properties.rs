@@ -12,6 +12,7 @@ use thin_vec::ThinVec;
 
 use super::{
     IndexedProperties, JsObject, JsPrototype, NativeObject, Object, ObjectData, PropertyMap,
+    ReadForChange,
     internal_methods::{
         InternalMethodPropertyContext, InternalObjectMethods, NameInScope,
         ORDINARY_INTERNAL_METHODS,
@@ -146,6 +147,23 @@ pub trait DynamicProperties: NativeObject + Sized {
         found: Self::Found,
         context: &mut Context,
     ) -> JsResult<JsValue>;
+
+    /// The value of a property for a script that is about to change it, so that a type can hand out something else than to
+    /// a script that keeps the value. By default it is that of [`get`][Self::get], and for a property that is neither
+    /// writable nor configurable it must be.
+    ///
+    /// # Errors
+    ///
+    /// An error is thrown on to the script.
+    fn get_for_change(
+        object: &JsObject<Self>,
+        key: &PropertyKey,
+        found: Self::Found,
+        _change: ReadForChange,
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
+        Self::get(object, key, found, context)
+    }
 
     /// Writes a property that is [writable][Self::attributes]. `false` refuses the write, which is a `TypeError` in strict code.
     ///
@@ -451,7 +469,10 @@ fn dynamic_get<T: DynamicProperties>(
     }
     let object = typed::<T>(obj);
     let result = if let Some(found) = T::find(object, key, context)? {
-        T::get(object, key, found, context)
+        match context.change() {
+            None => T::get(object, key, found, context),
+            Some(change) => T::get_for_change(object, key, found, change, context),
+        }
     } else {
         obj.prototype().map_or(Ok(JsValue::undefined()), |parent| {
             parent.__get__(key, receiver, context)

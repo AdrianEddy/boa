@@ -201,8 +201,14 @@ impl CodeBlock {
                 }
                 Instruction::GetPropertyByNameWithThis { .. }
                 | Instruction::GetLengthProperty { .. }
+                | Instruction::GetLengthPropertyForWrite { .. }
+                | Instruction::GetLengthPropertyForCall { .. }
                 | Instruction::GetPropertyByName { .. }
+                | Instruction::GetPropertyByNameForWrite { .. }
+                | Instruction::GetPropertyByNameForCall { .. }
                 | Instruction::GetPropertyByValue { .. }
+                | Instruction::GetPropertyByValueForWrite { .. }
+                | Instruction::GetPropertyByValueForCall { .. }
                 | Instruction::GetPropertyByValuePush { .. }
                 | Instruction::SetPropertyByName { .. }
                 | Instruction::SetPropertyByNameWithThis { .. }
@@ -427,13 +433,7 @@ impl CodeBlock {
                 | Instruction::Reserved50
                 | Instruction::Reserved51
                 | Instruction::Reserved52
-                | Instruction::Reserved53
-                | Instruction::Reserved54
-                | Instruction::Reserved55
-                | Instruction::Reserved56
-                | Instruction::Reserved57
-                | Instruction::Reserved58
-                | Instruction::Reserved59 => unreachable!("Reserved opcodes are unreachable"),
+                | Instruction::Reserved53 => unreachable!("Reserved opcodes are unreachable"),
             }
         }
 

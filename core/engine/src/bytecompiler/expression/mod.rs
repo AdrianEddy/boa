@@ -15,7 +15,7 @@ mod update;
 
 use std::ops::Deref;
 
-use super::{Access, CallResultDest, Callable, NodeKind, Register, ToJsString};
+use super::{Access, CallResultDest, Callable, NodeKind, Purpose, Register, ToJsString};
 use crate::{
     bytecompiler::{ByteCompiler, Literal},
     vm::{CallFrame, GeneratorResumeKind},
@@ -253,10 +253,20 @@ impl ByteCompiler<'_> {
 
                 match template.tag().flatten() {
                     Expression::PropertyAccess(access) => {
-                        self.compile_access_preserve_this(access, &this, &function);
+                        self.compile_access_preserve_this(
+                            access,
+                            Purpose::Callee,
+                            &this,
+                            &function,
+                        );
                     }
                     Expression::Optional(optional) => {
-                        self.compile_optional_preserve_this(optional, &this, &function);
+                        self.compile_optional_preserve_this(
+                            optional,
+                            Purpose::Callee,
+                            &this,
+                            &function,
+                        );
                     }
                     Expression::Identifier(name) if self.in_with => {
                         self.emit_this_for_name_in_with(*name, &this);
@@ -401,7 +411,7 @@ impl ByteCompiler<'_> {
             }
             Expression::Optional(opt) => {
                 let this = self.register_allocator.alloc();
-                self.compile_optional_preserve_this(opt, &this, dst);
+                self.compile_optional_preserve_this(opt, Purpose::Value, &this, dst);
                 self.register_allocator.dealloc(this);
             }
             Expression::Parenthesized(parenthesized) => {
