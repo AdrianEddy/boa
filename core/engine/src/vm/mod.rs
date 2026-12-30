@@ -961,7 +961,7 @@ impl Context {
     /// "clock cycles" have passed.
     #[allow(clippy::future_not_send)]
     pub(crate) async fn run_async_with_budget(&mut self, budget: u32) -> CompletionRecord {
-        if let Err(err) = self.check_native_stack()
+        if let Err(err) = self.check_run_limits()
             && let ControlFlow::Break(record) = self.handle_error(err)
         {
             return record;
@@ -1002,7 +1002,7 @@ impl Context {
     }
 
     pub(crate) fn run(&mut self) -> CompletionRecord {
-        if let Err(err) = self.check_native_stack()
+        if let Err(err) = self.check_run_limits()
             && let ControlFlow::Break(record) = self.handle_error(err)
         {
             return record;
@@ -1035,15 +1035,23 @@ impl Context {
         CompletionRecord::Throw(JsError::from_native(JsNativeError::error()))
     }
 
-    /// Checks if we haven't exceeded the defined runtime limits.
-    pub(crate) fn check_runtime_limits(&self) -> JsResult<()> {
-        // Must throw if the number of recursive calls exceeds the defined limit.
-        //
+    /// The number of calls that are nested now.
+    fn recursion_depth(&self) -> usize {
         // `host_call_depth` accounts for nested host calls that re-enter the VM by invoking
         // `Context::run()` recursively (for example, accessor calls).
         // Subtract 1 to exclude the dummy frame at index 0.
-        let recursion_depth = (self.vm.frames.len() - 1).saturating_add(self.vm.host_call_depth);
-        if self.vm.runtime_limits.recursion_limit() <= recursion_depth {
+        (self.vm.frames.len() - 1).saturating_add(self.vm.host_call_depth)
+    }
+
+    /// Checks if there is room for the call of an ECMAScript function.
+    ///
+    /// The call of a native function isn't checked. It pushes no frame and leaves no value on the
+    /// stack, and what it runs is checked by itself. Besides, the engine calls native functions
+    /// that can't fail by the specification, such as the resolving functions of a promise, also
+    /// from the last function that has found room.
+    pub(crate) fn check_runtime_limits(&self) -> JsResult<()> {
+        // Must throw if the number of recursive calls exceeds the defined limit.
+        if self.vm.runtime_limits.recursion_limit() <= self.recursion_depth() {
             return Err(RuntimeLimitError::Recursion.into());
         }
         // Must throw if the stack size exceeds the defined maximum length.
@@ -1054,8 +1062,16 @@ impl Context {
         Ok(())
     }
 
-    /// Checks that the host sees room on the native stack for another run of the VM.
-    fn check_native_stack(&self) -> JsResult<()> {
+    /// Checks if there is room for another run of the VM, whose frame has been pushed.
+    ///
+    /// A generator that is resumed and the code of an `eval` run without the call of a function,
+    /// so the number of calls is checked here as well. The limit is one more than that of a call:
+    /// a function that native code calls counts twice from here on, by its frame and by its run.
+    fn check_run_limits(&self) -> JsResult<()> {
+        let limit = self.vm.runtime_limits.recursion_limit().saturating_add(1);
+        if limit < self.recursion_depth() {
+            return Err(RuntimeLimitError::Recursion.into());
+        }
         if self.host_hooks.is_native_stack_low() {
             return Err(RuntimeLimitError::StackSize.into());
         }

@@ -336,9 +336,6 @@ pub(crate) fn native_function_call(
     let _func = context.vm.stack.pop();
     let this = context.vm.stack.pop();
 
-    // We technically don't need this since native functions don't push any new frames to the
-    // vm, but we'll eventually have to combine the native stack with the vm stack.
-    context.check_runtime_limits()?;
     let this_function_object = obj.clone();
 
     let (function, name, realm, this) = {
@@ -391,9 +388,6 @@ fn native_function_construct(
     argument_count: usize,
     context: &mut InternalMethodCallContext<'_>,
 ) -> JsResult<CallValue> {
-    // We technically don't need this since native functions don't push any new frames to the
-    // vm, but we'll eventually have to combine the native stack with the vm stack.
-    context.check_runtime_limits()?;
     let this_function_object = obj.clone();
 
     let (function, name, constructor, realm) = {

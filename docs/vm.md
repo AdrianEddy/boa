@@ -316,9 +316,11 @@ skip the full lookup. On a miss, we do the lookup and update the cache.
 ## Runtime Limits
 
 Embedders can constrain the VM through `RuntimeLimits`. By default we allow 512 levels of
-recursion, a stack size of 1024, and practically unlimited loop iterations. These get checked
-at call boundaries and inside loops. Exceeding any limit throws a non-catchable
-`RuntimeLimitError` that bypasses all exception handlers.
+recursion, 10240 values on the stack, and practically unlimited loop iterations. The first two
+get checked when an ECMAScript function is called, the recursion also when native code starts
+any other code (the body of a generator, an `eval`), and the iterations inside loops. A native
+function can always be called. Exceeding any limit throws a non-catchable `RuntimeLimitError`
+that bypasses all exception handlers.
 
 ## Understanding the trace output
 
