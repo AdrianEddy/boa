@@ -54,6 +54,18 @@ const FUNCTIONS: [&str; 25] = [
     "var it = [1].values(); for (var i = 0; i < 100000; i++) it = it.map(x => x); return it.next().value;",
 ];
 
+/// Objects that convert themselves through native functions.
+const CONVERSIONS: [&str; 8] = [
+    "var e = new Error('x'); e.message = e; return String(e);",
+    "var a = new Error('a'), b = new Error('b'); a.message = b; b.message = a; return a + '';",
+    "var e = new TypeError('x'); e.name = e; return `${e}`;",
+    "var o = {}; o.toString = String.bind(null, o); return String(o);",
+    "var o = {}; o.valueOf = Number.bind(null, o); return +o;",
+    "var o = {}; o.valueOf = BigInt.bind(null, o); return BigInt(o);",
+    "var o = {}; o.toString = Reflect.get.bind(null, {}, o); return ({})[o];",
+    "var r = { toString: RegExp.prototype.toString, flags: '' }; r.source = r; return String(r);",
+];
+
 /// Everything that can be asked of a proxy.
 const QUESTIONS: [&str; 13] = [
     "p.x",
@@ -77,6 +89,7 @@ fn it_throws_a_range_error() {
     let own_proxy = "var h = {}, p = new Proxy(function () {}, h); Object.setPrototypeOf(h, p);";
     let bodies = FUNCTIONS
         .iter()
+        .chain(&CONVERSIONS)
         .map(ToString::to_string)
         .chain(QUESTIONS.map(|question| format!("{own_proxy} return {question};")))
         .chain(["p.x", "p.x = 1", "'x' in p"].map(|question| {

@@ -791,10 +791,9 @@ fn pad_end() {
 }
 
 /// Test cyclic conversions that previously caused stack overflows
-/// Relevant mitigation for these are in `JsObject::ordinary_to_primitive` and
-/// `JsObject::to_json`
+/// Relevant mitigation for these are in `Array::join` and `JsObject::to_json`
 mod cyclic_conversions {
-    use crate::JsNativeErrorKind;
+    use crate::{JsNativeErrorKind, NativeFunction};
 
     use super::*;
 
@@ -836,6 +835,118 @@ mod cyclic_conversions {
             "#},
             js_string!(),
         )]);
+    }
+
+    /// Only the array itself is empty where it is met again, not what stands between.
+    #[test]
+    fn to_string_cyclic_behind_other_objects() {
+        run_test_actions([
+            TestAction::run(indoc! {r#"
+                let a = [1];
+                a.push([2, a], { toString() { return `<${a}>`; } }, 3);
+            "#}),
+            TestAction::assert_eq("a.join('-')", js_str!("1-2,-<>-3")),
+            TestAction::assert_eq("String([a, a])", js_str!("1,2,,<>,3,1,2,,<>,3")),
+            TestAction::assert(
+                "a.length = 2, a.toLocaleString() === [1, [2, '']].toLocaleString()",
+            ),
+        ]);
+    }
+
+    /// The same where the text would have an end, and for an object that only borrows the method, as
+    /// in V8.
+    #[test]
+    fn to_string_of_an_array_that_changes_while_it_is_joined() {
+        for (object, method) in [
+            ("[{}]", "join"),
+            ("({ length: 1, 0: {} })", "join"),
+            ("[{}]", "toLocaleString"),
+            ("({ length: 1, 0: {} })", "toLocaleString"),
+        ] {
+            run_test_actions([TestAction::assert_eq(
+                format!(
+                    "{{
+                        const o = {object};
+                        const text = () => Array.prototype.{method}.call(o);
+                        o[0].toString = o[0].toLocaleString = () => {{ o[0] = 'x'; return `[${{text()}}]`; }};
+                        text() + text()
+                    }}"
+                ),
+                js_str!("[]x"),
+            )]);
+        }
+    }
+
+    /// An array that has been joined, or whose join has thrown, is joined again like any other, also
+    /// inside the join of an array around it, and is new to the debug output.
+    #[test]
+    fn to_string_again_inside_another_join() {
+        run_test_actions([
+            TestAction::inspect_context(|context| {
+                let shown = NativeFunction::from_fn_ptr(|_, args, _| {
+                    let object = args.first().and_then(JsValue::as_object).expect("an array");
+                    Ok(js_string!(format!("{object:?}")).into())
+                });
+                context
+                    .register_global_callable(js_string!("shown"), 1, shown)
+                    .unwrap();
+            }),
+            TestAction::assert_eq(
+                indoc! {r#"
+                    const row = [1, 2];
+                    [{ toString() { return `${row.join()} ${row.join()} ${shown(row).includes("...")}`; } }].join()
+                "#},
+                js_str!("1,2 1,2 false"),
+            ),
+            TestAction::assert_eq(
+                indoc! {r#"
+                    const a = [];
+                    a[0] = a;
+                    a[Symbol.toPrimitive] = function (hint) { this[0] = "ok"; throw hint; };
+                    const probe = {
+                        toString() {
+                            try { a.join(); } catch (e) { return `${e}/${a.join()}`; }
+                            return "missed";
+                        },
+                    };
+                    [probe].join()
+                "#},
+                js_str!("string/ok"),
+            ),
+        ]);
+    }
+
+    /// Any other object that converts itself does so again, as the specification has it: a finite
+    /// number of times here.
+    #[test]
+    fn nested_conversions_of_an_object() {
+        run_test_actions([
+            TestAction::run(indoc! {r#"
+                let depth;
+                const o = {
+                    toString() { return depth-- > 0 ? `[${this}]` : 'x'; },
+                    valueOf() { return depth-- > 0 ? this * 2 : 1; },
+                };
+            "#}),
+            TestAction::assert_eq("depth = 3, String(o)", js_str!("[[[x]]]")),
+            TestAction::assert_eq("depth = 3, o * 1", 8),
+        ]);
+    }
+
+    #[test]
+    fn endless_conversions_throw_range_error() {
+        for method in ["toString", "valueOf"] {
+            run_test_actions([
+                TestAction::inspect_context(|context| {
+                    context.runtime_limits_mut().set_recursion_limit(64);
+                }),
+                TestAction::assert_native_error(
+                    format!("const o = {{ {method}() {{ return o + 1; }} }}; o + 1"),
+                    JsNativeErrorKind::Range,
+                    "Maximum call stack size exceeded.",
+                ),
+            ]);
+        }
     }
 
     #[test]

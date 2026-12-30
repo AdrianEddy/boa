@@ -10,6 +10,7 @@
 //! [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array
 
 use boa_gc::{Finalize, Trace};
+use rustc_hash::FxHashSet;
 use thin_vec::ThinVec;
 
 use crate::{
@@ -32,7 +33,10 @@ use crate::{
     symbol::JsSymbol,
     value::{IntegerOrInfinity, JsValue},
 };
-use std::cmp::{Ordering, min};
+use std::{
+    cell::RefCell,
+    cmp::{Ordering, min},
+};
 
 use super::{BuiltInBuilder, BuiltInConstructor, IntrinsicObject};
 
@@ -51,6 +55,32 @@ mod tests;
 pub(crate) enum Direction {
     Ascending,
     Descending,
+}
+
+thread_local! {
+    /// The addresses of the objects that are being joined now.
+    static JOINING: RefCell<FxHashSet<usize>> = RefCell::default();
+}
+
+/// Marks an object as one that is being joined, until this is dropped.
+///
+/// The object has to live as long, so that no other one has its address.
+struct Joining(usize);
+
+impl Joining {
+    /// Returns `None` if `object` is being joined already.
+    fn enter(object: &JsObject) -> Option<Self> {
+        let address = std::ptr::from_ref(object.as_ref()).cast::<()>().addr();
+        JOINING
+            .with_borrow_mut(|joining| joining.insert(address))
+            .then(|| Self(address))
+    }
+}
+
+impl Drop for Joining {
+    fn drop(&mut self) {
+        JOINING.with_borrow_mut(|joining| joining.remove(&self.0));
+    }
 }
 
 /// JavaScript `Array` built-in implementation.
@@ -979,6 +1009,14 @@ impl Array {
     /// then concatenated, separated by occurrences of the separator. If no
     /// separator is provided, a single comma is used as the separator.
     ///
+    /// The text of an array that contains itself has no end by the specification. As in other
+    /// engines, an array that is being joined is empty where it is met again:
+    /// ```javascript
+    /// let a = [1];
+    /// a[1] = [a];
+    /// a.join(); // "1,"
+    /// ```
+    ///
     /// More information:
     ///  - [ECMAScript reference][spec]
     ///  - [MDN documentation][mdn]
@@ -1003,6 +1041,10 @@ impl Array {
             separator.to_string(context)?
         };
 
+        let Some(_joining) = Joining::enter(&o) else {
+            return Ok(js_string!().into());
+        };
+
         // 5. Let R be the empty String.
         let mut r = Vec::with_capacity(len as usize + len.saturating_sub(1) as usize);
         // 6. Let k be 0.
@@ -1014,8 +1056,8 @@ impl Array {
             }
             // b. Let element be ? Get(O, ! ToString(𝔽(k))).
             let element = o.get(k, context)?;
-            // c. If element is undefined, null or the array itself, let next be the empty String; otherwise, let next be ? ToString(element).
-            let next = if element.is_null_or_undefined() || &element == this {
+            // c. If element is undefined or null, let next be the empty String; otherwise, let next be ? ToString(element).
+            let next = if element.is_null_or_undefined() {
                 js_string!()
             } else {
                 element.to_string(context)?
@@ -2202,6 +2244,11 @@ impl Array {
             {
                 js_string!(", ")
             }
+        };
+
+        // An array that contains itself, as in `Array.prototype.join`.
+        let Some(_joining) = Joining::enter(&array) else {
+            return Ok(js_string!().into());
         };
 
         // 4. Let R be the empty String.
