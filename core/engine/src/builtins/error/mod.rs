@@ -16,7 +16,7 @@ use crate::{
     Context, JsArgs, JsData, JsResult, JsString, JsValue,
     builtins::BuiltInObject,
     context::intrinsics::{Intrinsics, StandardConstructor, StandardConstructors},
-    error::{IgnoreEq, JsNativeError},
+    error::{IgnoreEq, JsNativeError, RuntimeLimitError},
     js_string,
     object::{JsObject, internal_methods::get_prototype_from_constructor},
     property::Attribute,
@@ -142,6 +142,9 @@ pub struct Error {
     // The position of where the Error was created does not affect equality check.
     #[unsafe_ignore_trace]
     pub(crate) stack: IgnoreEq<ErrorStack>,
+
+    /// The runtime limit that ECMAScript code has reached, for the error that says so.
+    pub(crate) limit: Option<RuntimeLimitError>,
 }
 
 impl Error {
@@ -156,6 +159,7 @@ impl Error {
                 function_name: None,
                 source_info: NativeSourceInfo::caller(),
             })),
+            limit: None,
         }
     }
 
@@ -164,6 +168,7 @@ impl Error {
         Self {
             tag,
             stack: IgnoreEq(location),
+            limit: None,
         }
     }
 
@@ -174,6 +179,7 @@ impl Error {
         Self {
             tag,
             stack: IgnoreEq(ErrorStack::Backtrace(backtrace)),
+            limit: None,
         }
     }
 }

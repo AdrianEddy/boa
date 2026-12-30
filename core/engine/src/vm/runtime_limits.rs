@@ -1,4 +1,10 @@
 /// Represents the limits of different runtime operations.
+///
+/// Code that reaches the limit of loop iterations ends with an error that it can't catch. At the
+/// limit of the stack size and of the recursion it gets a `RangeError`, which it can catch if
+/// [`HostHooks::is_runtime_limit_catchable`] says so. A native function can always be called.
+///
+/// [`HostHooks::is_runtime_limit_catchable`]: crate::context::HostHooks::is_runtime_limit_catchable
 #[derive(Debug, Clone, Copy)]
 pub struct RuntimeLimits {
     /// Max stack size before an error is thrown.

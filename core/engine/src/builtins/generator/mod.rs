@@ -95,12 +95,19 @@ impl GeneratorContext {
     }
 
     /// Resumes execution with `GeneratorContext` as the current execution context.
+    ///
+    /// If there is no room for its code, the code doesn't run, and the context stays as it is.
     pub(crate) fn resume(
         &mut self,
         value: Option<JsValue>,
         resume_kind: GeneratorResumeKind,
         context: &mut Context,
     ) -> CompletionRecord {
+        // The frame isn't pushed yet.
+        if let Err(err) = context.check_run_limits(context.recursion_depth() + 1) {
+            return CompletionRecord::Throw(err);
+        }
+
         std::mem::swap(&mut context.vm.stack, &mut self.stack);
         let Some(frame) = self.call_frame.take() else {
             return CompletionRecord::Throw(PanicError::new("should have a call frame").into());
@@ -119,7 +126,7 @@ impl GeneratorContext {
         }
         context.vm.stack.push(resume_kind);
 
-        let result = context.run();
+        let result = context.run_with_room();
 
         std::mem::swap(&mut context.vm.stack, &mut self.stack);
         self.call_frame = context.vm.pop_frame();
@@ -143,6 +150,20 @@ impl GeneratorContext {
             .js_expect("registers must have an async generator object")?;
 
         Ok(val.as_object())
+    }
+
+    /// Returns the function that rejects the promise of the async function or module that this
+    /// [`GeneratorContext`] is from.
+    pub(crate) fn reject_function(&self) -> JsResult<JsObject> {
+        self.call_frame
+            .as_ref()
+            .and_then(|frame| {
+                let index = CallFrame::PROMISE_CAPABILITY_REJECT_REGISTER_INDEX;
+                self.stack.get_register(frame, index)
+            })
+            .and_then(JsValue::as_object)
+            .js_expect("registers must have a reject function")
+            .map_err(Into::into)
     }
 }
 

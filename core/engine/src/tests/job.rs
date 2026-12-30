@@ -81,16 +81,16 @@ fn test_async_job_not_blocking_event_loop() {
 #[test]
 fn a_failing_promise_job_leaves_the_others_in_the_queue() {
     let context = &mut Context::default();
-    context.runtime_limits_mut().set_recursion_limit(128);
+    context.runtime_limits_mut().set_loop_iteration_limit(128);
     run_test_actions_with(
         [TestAction::run(indoc! {r#"
             let done = [];
-            function recurse() { recurse(); }
+            function endless() { for (;;); }
             const settled = Promise.resolve();
             settled.then(() => done.push("first"));
-            settled.then(() => { Promise.resolve().then(() => done.push("last")); recurse(); });
+            settled.then(() => { Promise.resolve().then(() => done.push("last")); endless(); });
             settled.then(() => done.push("second"));
-            settled.then(recurse);
+            settled.then(endless);
             settled.then(() => done.push("third"));
         "#})],
         context,
@@ -100,7 +100,7 @@ fn a_failing_promise_job_leaves_the_others_in_the_queue() {
         assert!(
             matches!(
                 error.as_engine(),
-                Some(EngineError::RuntimeLimit(RuntimeLimitError::Recursion))
+                Some(EngineError::RuntimeLimit(RuntimeLimitError::LoopIteration))
             ),
             "{error}"
         );

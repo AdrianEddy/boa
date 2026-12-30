@@ -431,8 +431,9 @@ impl ModuleLoader for SimpleModuleLoader {
                         let json_string = js_string!(json_content.as_str());
                         Module::parse_json(json_string, &mut context.borrow_mut()).map_err(
                             |err| {
-                                // An error that can't be caught doesn't come from the text.
-                                if !err.is_catchable() {
+                                // An error that can't be caught doesn't come from the text, and
+                                // neither does the one that there is no room to run it.
+                                if !err.is_catchable() || err.runtime_limit().is_some() {
                                     return err;
                                 }
                                 JsNativeError::syntax()

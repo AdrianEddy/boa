@@ -1,6 +1,6 @@
 //! The body of an async function, an async generator or a module with a top-level `await` can't turn
-//! a reached runtime limit into a rejected promise, as it does with an exception. The error ends the
-//! call or the job that ran the body, and what the body left behind still works.
+//! an error that ECMAScript code can't catch into a rejected promise, as it does with an exception.
+//! The error ends the call or the job that ran the body, and what the body left behind still works.
 #![allow(unused_crate_dependencies)]
 
 use boa_engine::{
@@ -13,17 +13,17 @@ use boa_engine::{
 };
 use std::rc::Rc;
 
-/// A context with the function `recurse`, which reaches a limit, and the array `done`.
+/// A context with the function `endless`, which reaches a limit, and the array `done`.
 fn context() -> (Context, Rc<MapModuleLoader>) {
     let loader = Rc::new(MapModuleLoader::new());
     let mut context = ContextBuilder::new()
         .module_loader(loader.clone())
         .build()
         .expect("a context");
-    context.runtime_limits_mut().set_recursion_limit(128);
+    context.runtime_limits_mut().set_loop_iteration_limit(128);
     eval(
         &mut context,
-        "var done = []; function recurse() { recurse(); }",
+        "var done = []; function endless() { for (;;); }",
     )
     .expect("a script");
     (context, loader)
@@ -46,7 +46,7 @@ fn assert_limit<T>(result: JsResult<T>, name: &str) {
     assert!(
         matches!(
             error.as_engine(),
-            Some(EngineError::RuntimeLimit(RuntimeLimitError::Recursion))
+            Some(EngineError::RuntimeLimit(RuntimeLimitError::LoopIteration))
         ),
         "{name}: {error}"
     );
@@ -57,9 +57,9 @@ fn after_an_await_the_error_ends_the_job() {
     let (context, _) = &mut context();
     eval(
         context,
-        "async function fulfilled() { await null; recurse(); }
-         async function rejected() { try { await Promise.reject(); } catch { recurse(); } }
-         async function* generator() { await null; recurse(); }",
+        "async function fulfilled() { await null; endless(); }
+         async function rejected() { try { await Promise.reject(); } catch { endless(); } }
+         async function* generator() { await null; endless(); }",
     )
     .expect("a script");
     for source in ["fulfilled()", "rejected()", "generator().next()"] {
@@ -75,8 +75,8 @@ fn an_async_generator_is_completed() {
     let (context, _) = &mut context();
     eval(
         context,
-        "async function* now() { recurse(); }
-         async function* later() { await null; recurse(); }
+        "async function* now() { endless(); }
+         async function* later() { await null; endless(); }
          const report = name => result => done.push(name, result.value, result.done);
          const first = now(), second = now(), third = later();",
     )
@@ -119,14 +119,14 @@ fn link(context: &mut Context, module: &Module) {
 #[test]
 fn the_error_ends_a_module() {
     let (context, _) = &mut context();
-    for source in ["recurse()", "recurse(); await null;"] {
+    for source in ["endless()", "endless(); await null;"] {
         let module = module(context, source);
         link(context, &module);
         assert_limit(module.evaluate(context), source);
         assert_limit(module.evaluate(context), source);
     }
 
-    let source = "await null; recurse();";
+    let source = "await null; endless();";
     let module = module(context, source);
     link(context, &module);
     module.evaluate(context).expect("a promise");
@@ -137,7 +137,7 @@ fn the_error_ends_a_module() {
 /// the others, and the ones that wait for it fail with it.
 #[test]
 fn the_error_ends_only_the_module_that_waited_and_its_parents() {
-    for failing in ["recurse()", "recurse(); await null"] {
+    for failing in ["endless()", "endless(); await null"] {
         let (context, loader) = &mut context();
         for (name, source) in [
             ("dependency", "await null; done.push('dependency')".into()),

@@ -517,32 +517,38 @@ impl AsyncGenerator {
         // 9. Assert: When we return here, genContext has already been removed from the execution context stack and
         //    callerContext is the currently running execution context.
         // 10. Return unused.
-        Self::suspend(generator, generator_context, result)
+        Self::suspend(generator, generator_context, result, context)
     }
 
     /// Puts `generator_context` back into `generator`, whose body was resumed with `result`.
     ///
     /// # Errors
     ///
-    /// The body turns each exception into a rejected promise, so `result` is a throw completion
-    /// only for an error that ECMAScript code can't catch, such as a runtime limit. That error
-    /// ends the body before it could answer its requests: the generator is completed, its requests
-    /// are dropped, and the error is returned.
+    /// The body turns each exception into a rejected promise. So `result` is a throw completion only
+    /// if there was no room for the body to go on, or for an error that ECMAScript code can't catch.
+    /// The first ends the body as an exception does. The second ends it before it could answer its
+    /// requests: the generator is completed, its requests are dropped, and the error is returned.
     pub(crate) fn suspend(
         generator: &JsObject<AsyncGenerator>,
         generator_context: GeneratorContext,
         result: CompletionRecord,
+        context: &mut Context,
     ) -> JsResult<()> {
+        let CompletionRecord::Throw(err) = result else {
+            generator.borrow_mut().data_mut().context = Some(generator_context);
+            return Ok(());
+        };
+        if err.is_catchable() {
+            generator.borrow_mut().data_mut().state = AsyncGeneratorState::DrainingQueue;
+            Self::complete_step(generator, Err(err), true, None, context)?;
+            return Self::drain_queue(generator, context);
+        }
         let mut generator = generator.borrow_mut();
         let generator = generator.data_mut();
-        if let CompletionRecord::Throw(err) = result {
-            generator.state = AsyncGeneratorState::Completed;
-            generator.context = None;
-            generator.queue.clear();
-            return Err(err);
-        }
-        generator.context = Some(generator_context);
-        Ok(())
+        generator.state = AsyncGeneratorState::Completed;
+        generator.context = None;
+        generator.queue.clear();
+        Err(err)
     }
 
     /// `AsyncGeneratorAwaitReturn ( generator )`

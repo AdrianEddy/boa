@@ -2,11 +2,8 @@
 #![allow(unused_crate_dependencies)]
 
 use boa_engine::{
-    Context, JsResult, JsValue, NativeFunction, Source,
-    builtins::promise::PromiseState,
-    error::{EngineError, RuntimeLimitError},
-    js_string,
-    object::builtins::JsPromise,
+    Context, JsResult, JsValue, NativeFunction, Source, builtins::promise::PromiseState,
+    error::RuntimeLimitError, js_string, object::builtins::JsPromise,
 };
 
 fn eval(context: &mut Context, source: &str) -> JsResult<JsValue> {
@@ -16,13 +13,8 @@ fn eval(context: &mut Context, source: &str) -> JsResult<JsValue> {
 #[track_caller]
 fn assert_limit(result: JsResult<JsValue>, name: &str) {
     let error = result.expect_err(name);
-    assert!(
-        matches!(
-            error.as_engine(),
-            Some(EngineError::RuntimeLimit(RuntimeLimitError::Recursion))
-        ),
-        "{name}: {error}"
-    );
+    let limit = error.runtime_limit();
+    assert_eq!(limit, Some(RuntimeLimitError::Recursion), "{name}: {error}");
 }
 
 /// Calls `function down(n)`, which calls itself `n` times, as deep as the limit allows.

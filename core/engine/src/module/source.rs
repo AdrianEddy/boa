@@ -1457,8 +1457,8 @@ impl SourceTextModule {
     ///
     /// # Errors
     ///
-    /// The module's code rejects a promise for each exception, so only an error that ECMAScript
-    /// code can't catch, such as a runtime limit, is returned.
+    /// The module's code rejects a promise for each exception. So an error is returned only if there
+    /// was no room to begin with that code, or if ECMAScript code can't catch it.
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-execute-async-module
     fn execute_async(&self, module_self: &Module, context: &mut Context) -> JsResult<()> {
@@ -2145,21 +2145,19 @@ fn async_module_execution_fulfilled(module: &Module, context: &mut Context) -> J
             continue;
         }
 
-        // b. Else if m.[[HasTLA]] is true, then
         let has_tla = m_src.code.has_tla;
-        if has_tla {
-            // i. Perform ExecuteAsyncModule(m).
-            if let Err(e) = m_src.execute_async(&m, context) {
-                async_module_execution_rejected(&m, &e, context)?;
-                uncatchable.get_or_insert(e);
-            }
-            continue;
-        }
-        // c. Else,
-        // c.i. Let result be m.ExecuteModule().
-        let result = m_src.execute(&m, None, context);
+        let result = if has_tla {
+            // b. Else if m.[[HasTLA]] is true, then
+            // b.i. Perform ExecuteAsyncModule(m).
+            m_src.execute_async(&m, context)
+        } else {
+            // c. Else,
+            // c.i. Let result be m.ExecuteModule().
+            m_src.execute(&m, None, context)
+        };
 
         // c.ii. If result is an abrupt completion, then
+        // An async module has one if there was no room to begin with it, or for an uncatchable error.
         if let Err(e) = result {
             // One error object for all modules that fail with it.
             let e = if e.is_catchable() {
@@ -2173,6 +2171,9 @@ fn async_module_execution_fulfilled(module: &Module, context: &mut Context) -> J
             if !e.is_catchable() {
                 uncatchable.get_or_insert(e);
             }
+            continue;
+        }
+        if has_tla {
             continue;
         }
 

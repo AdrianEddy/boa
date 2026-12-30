@@ -302,6 +302,12 @@ pub enum TryNativeError {
 }
 
 /// Runtime limit related errors.
+///
+/// For ECMAScript code that calls itself too often, or fills the stack, the error is a `RangeError`,
+/// which it can catch, unless [`HostHooks::is_runtime_limit_catchable`] says otherwise. The error of
+/// the loop iteration limit can't be caught.
+///
+/// [`HostHooks::is_runtime_limit_catchable`]: crate::context::HostHooks::is_runtime_limit_catchable
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Error, Trace, Finalize)]
 #[boa_gc(empty_trace)]
 pub enum RuntimeLimitError {
@@ -366,7 +372,7 @@ pub enum EngineError {
     #[error("NoInstructionsRemainError: instruction budget was exhausted")]
     NoInstructionsRemain,
 
-    /// Error thrown when a runtime limit is exceeded.
+    /// Error thrown when a runtime limit is exceeded, if ECMAScript code can't catch it.
     #[error("RuntimeLimitError: {0}")]
     RuntimeLimit(#[from] RuntimeLimitError),
 
@@ -649,6 +655,7 @@ impl JsError {
                     cause: cause.map(|v| Box::new(Self::from_opaque(v))),
                     realm: Some(realm),
                     stack: location,
+                    limit: IgnoreEq(error_data.limit),
                 })
             }
         }
@@ -719,6 +726,35 @@ impl JsError {
         match &self.inner {
             Repr::Opaque(_) | Repr::Native(_) => None,
             Repr::Engine(err) => Some(err),
+        }
+    }
+
+    /// Gets the runtime limit that was reached, if that is what the error is about.
+    ///
+    /// The answer is the same for a `RangeError` that ECMAScript code has caught and thrown again.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// # use boa_engine::{Context, Source, error::RuntimeLimitError};
+    /// let mut context = Context::default();
+    /// let error = context
+    ///     .eval(Source::from_bytes("function f() { f() } f()"))
+    ///     .unwrap_err();
+    ///
+    /// assert_eq!(error.runtime_limit(), Some(RuntimeLimitError::Recursion));
+    ///
+    /// let error = context.eval(Source::from_bytes("throw new RangeError()")).unwrap_err();
+    ///
+    /// assert_eq!(error.runtime_limit(), None);
+    /// ```
+    #[must_use]
+    pub fn runtime_limit(&self) -> Option<RuntimeLimitError> {
+        match &self.inner {
+            Repr::Native(err) => err.limit.0,
+            Repr::Opaque(value) => value.as_object()?.downcast_ref::<Error>()?.limit,
+            Repr::Engine(EngineError::RuntimeLimit(limit)) => Some(*limit),
+            Repr::Engine(_) => None,
         }
     }
 
@@ -924,6 +960,8 @@ pub struct JsNativeError {
     cause: Option<Box<JsError>>,
     realm: Option<Realm>,
     pub(crate) stack: IgnoreEq<ErrorStack>,
+    /// The runtime limit that ECMAScript code has reached, for the error that says so.
+    limit: IgnoreEq<Option<RuntimeLimitError>>,
 }
 
 impl fmt::Display for JsNativeError {
@@ -991,7 +1029,16 @@ impl JsNativeError {
                 function_name: None,
                 source_info: NativeSourceInfo::caller(),
             })),
+            limit: IgnoreEq(None),
         }
+    }
+
+    /// Creates the `RangeError` that ECMAScript code gets when it has reached `limit`.
+    #[cfg_attr(feature = "native-backtrace", track_caller)]
+    pub(crate) fn runtime_limit(limit: RuntimeLimitError) -> Self {
+        let mut error = Self::range().with_message("Maximum call stack size exceeded.");
+        error.limit = IgnoreEq(Some(limit));
+        error
     }
 
     /// Creates a new `JsNativeError` of kind `AggregateError` from a list of [`JsError`]s, with
@@ -1318,6 +1365,7 @@ impl JsNativeError {
             cause,
             realm,
             stack,
+            limit,
         } = self;
         let constructors = realm.as_ref().map_or_else(
             || context.intrinsics().constructors(),
@@ -1342,12 +1390,11 @@ impl JsNativeError {
             JsNativeErrorKind::Uri => (constructors.uri_error().prototype(), ErrorKind::Uri),
         };
 
-        let o = JsObject::from_proto_and_data_with_shared_shape(
-            context.root_shape(),
-            prototype,
-            Error::with_stack(tag, stack.0.clone()),
-        )
-        .upcast();
+        let mut data = Error::with_stack(tag, stack.0.clone());
+        data.limit = limit.0;
+        let o =
+            JsObject::from_proto_and_data_with_shared_shape(context.root_shape(), prototype, data)
+                .upcast();
 
         o.create_non_enumerable_data_property_or_throw(
             js_string!("message"),

@@ -319,8 +319,13 @@ Embedders can constrain the VM through `RuntimeLimits`. By default we allow 512 
 recursion, 10240 values on the stack, and practically unlimited loop iterations. The first two
 get checked when an ECMAScript function is called, the recursion also when native code starts
 any other code (the body of a generator, an `eval`), and the iterations inside loops. A native
-function can always be called. Exceeding any limit throws a non-catchable `RuntimeLimitError`
-that bypasses all exception handlers.
+function can always be called.
+
+Code that exceeds one of the first two limits gets a `RangeError`, as in other engines: an
+exception that `catch` gets, and that unwinds the calls that were too many. The limit of loop
+iterations is there to end code, so its error is a non-catchable `RuntimeLimitError` that bypasses
+all exception handlers. An embedder can make the other two non-catchable as well, always or after
+a while, with `HostHooks::is_runtime_limit_catchable`.
 
 ## Understanding the trace output
 

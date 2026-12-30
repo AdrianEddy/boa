@@ -301,7 +301,7 @@ $boa.limits.stack = 10;
 function x() {
   return;
 }
-x(1, 2, 3, 4, 5, 6, 7, 8, 9, 10); // RuntimeLimit: exceeded maximum call stack length
+x(1, 2, 3, 4, 5, 6, 7, 8, 9, 10); // RangeError: Maximum call stack size exceeded.
 ```
 
 ### Getter & Setter `$boa.limits.recursion`
@@ -315,7 +315,7 @@ $boa.limits.recursion = 100;
 function x() {
   return x();
 }
-x(); // RuntimeLimit: Maximum recursion limit 100 exceeded
+x(); // RangeError: Maximum call stack size exceeded.
 ```
 
 ### Getter & Setter `$boa.limits.backtrace`

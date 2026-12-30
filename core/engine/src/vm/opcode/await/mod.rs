@@ -134,8 +134,9 @@ impl Await {
 
 /// Resumes the body of an async function or async generator that waited for a promise.
 ///
-/// The body turns each exception into a rejected promise, so only an error that ECMAScript code
-/// can't catch, such as a runtime limit, is returned. It ends the job that resumed the body.
+/// The body turns each exception into a rejected promise, and so does this function if there is no
+/// room for the body to go on. Only an error that ECMAScript code can't catch is returned. It ends the
+/// job that resumed the body.
 fn resume(
     mut body: GeneratorContext,
     value: JsValue,
@@ -151,10 +152,16 @@ fn resume(
             .downcast::<AsyncGenerator>()
             .ok()
             .js_expect("must be async generator")?;
-        return AsyncGenerator::suspend(&async_generator, body, result);
+        return AsyncGenerator::suspend(&async_generator, body, result, context);
     }
 
     match result {
+        CompletionRecord::Throw(err) if err.is_catchable() => {
+            let reject = body.reject_function()?;
+            let err = err.into_opaque(context)?;
+            reject.call(&JsValue::undefined(), &[err], context)?;
+            Ok(())
+        }
         CompletionRecord::Throw(err) => Err(err),
         CompletionRecord::Normal(_) | CompletionRecord::Return(_) => Ok(()),
     }

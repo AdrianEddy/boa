@@ -822,10 +822,8 @@ impl Context {
         self.execute_instruction(f, opcode)
     }
 
-    fn handle_error(&mut self, mut err: JsError) -> ControlFlow<CompletionRecord> {
-        // Capture the backtrace early, before any exception handler check,
-        // so that errors caught by internal handlers (e.g. async module
-        // evaluation) still carry source position information.
+    /// Gives `err` a backtrace from the current frame, if it has none.
+    fn capture_backtrace(&self, err: &mut JsError) {
         if err.backtrace.is_none() {
             err.backtrace = Some(
                 self.vm
@@ -833,21 +831,18 @@ impl Context {
                     .take(self.vm.runtime_limits.backtrace_limit(), self.vm.frame().pc),
             );
         }
+    }
+
+    fn handle_error(&mut self, mut err: JsError) -> ControlFlow<CompletionRecord> {
+        // Capture the backtrace early, before any exception handler check,
+        // so that errors caught by internal handlers (e.g. async module
+        // evaluation) still carry source position information.
+        self.capture_backtrace(&mut err);
 
         // If we hit the execution step limit, bubble up the error to the
         // (Rust) caller instead of trying to handle as an exception.
         if !err.is_catchable() {
-            // Unwind up to the exit-early frame without looking for handlers.
-            loop {
-                if self.vm.frame().exit_early() {
-                    return self.throw_out_of_exit_early_frame(err);
-                }
-                let Some(frame) = self.vm.pop_frame() else {
-                    return ControlFlow::Break(CompletionRecord::Throw(err));
-                };
-                // The unwound frame's values go with it, as when it returns.
-                self.vm.stack.truncate_to_frame(&frame);
-            }
+            return ControlFlow::Break(self.throw_past_handlers(err));
         }
 
         if let Some(native) = err.as_native_mut()
@@ -927,7 +922,7 @@ impl Context {
                     .pending_exception
                     .take()
                     .expect("Err must exist for a CompletionType::Throw");
-                return self.throw_out_of_exit_early_frame(err);
+                return ControlFlow::Break(self.throw_out_of_exit_early_frame(err));
             }
 
             let Some(frame) = self.vm.pop_frame() else {
@@ -945,26 +940,49 @@ impl Context {
         }
     }
 
+    /// Unwinds up to the exit-early frame without looking for handlers, and ends that frame with a
+    /// throw completion.
+    fn throw_past_handlers(&mut self, err: JsError) -> CompletionRecord {
+        loop {
+            if self.vm.frame().exit_early() {
+                return self.throw_out_of_exit_early_frame(err);
+            }
+            let Some(frame) = self.vm.pop_frame() else {
+                return CompletionRecord::Throw(err);
+            };
+            // The unwound frame's values go with it, as when it returns.
+            self.vm.stack.truncate_to_frame(&frame);
+        }
+    }
+
+    /// Ends the code whose frame has been pushed and for which there is no room.
+    ///
+    /// Its own handlers don't get the error: they are a part of that code.
+    #[cold]
+    #[inline(never)]
+    fn refuse_run(&mut self, mut err: JsError) -> CompletionRecord {
+        self.capture_backtrace(&mut err);
+        self.throw_past_handlers(err)
+    }
+
     /// Ends the exit-early frame on top of the frame stack with a throw completion.
     ///
     /// The environments that the frame pushed are removed, and the stack is left at its frame
     /// pointer, which also drops the values of every frame unwound above it.
-    fn throw_out_of_exit_early_frame(&mut self, err: JsError) -> ControlFlow<CompletionRecord> {
+    fn throw_out_of_exit_early_frame(&mut self, err: JsError) -> CompletionRecord {
         let env_fp = self.vm.frame().env_fp as usize;
         self.vm.frame_mut().environments.truncate(env_fp);
         let frame = self.vm.frames.last().expect("frame must exist");
         self.vm.stack.truncate_to_frame(frame);
-        ControlFlow::Break(CompletionRecord::Throw(err))
+        CompletionRecord::Throw(err)
     }
 
     /// Runs the current frame to completion, yielding to the caller each time `budget`
     /// "clock cycles" have passed.
     #[allow(clippy::future_not_send)]
     pub(crate) async fn run_async_with_budget(&mut self, budget: u32) -> CompletionRecord {
-        if let Err(err) = self.check_run_limits()
-            && let ControlFlow::Break(record) = self.handle_error(err)
-        {
-            return record;
+        if let Err(err) = self.check_run_limits(self.recursion_depth()) {
+            return self.refuse_run(err);
         }
 
         let mut runtime_budget: u32 = budget;
@@ -1001,13 +1019,17 @@ impl Context {
         CompletionRecord::Throw(JsError::from_native(JsNativeError::error()))
     }
 
+    /// Runs the code whose frame has been pushed, if there is room for it.
     pub(crate) fn run(&mut self) -> CompletionRecord {
-        if let Err(err) = self.check_run_limits()
-            && let ControlFlow::Break(record) = self.handle_error(err)
-        {
-            return record;
+        if let Err(err) = self.check_run_limits(self.recursion_depth()) {
+            return self.refuse_run(err);
         }
 
+        self.run_with_room()
+    }
+
+    /// Runs the code whose frame has been pushed, after [`Context::check_run_limits`].
+    pub(crate) fn run_with_room(&mut self) -> CompletionRecord {
         while let Some(byte) = self
             .vm
             .frame()
@@ -1036,7 +1058,7 @@ impl Context {
     }
 
     /// The number of calls that are nested now.
-    fn recursion_depth(&self) -> usize {
+    pub(crate) fn recursion_depth(&self) -> usize {
         // `host_call_depth` accounts for nested host calls that re-enter the VM by invoking
         // `Context::run()` recursively (for example, accessor calls).
         // Subtract 1 to exclude the dummy frame at index 0.
@@ -1049,34 +1071,45 @@ impl Context {
     /// stack, and what it runs is checked by itself. Besides, the engine calls native functions
     /// that can't fail by the specification, such as the resolving functions of a promise, also
     /// from the last function that has found room.
-    pub(crate) fn check_runtime_limits(&self) -> JsResult<()> {
+    pub(crate) fn check_runtime_limits(&mut self) -> JsResult<()> {
         // Must throw if the number of recursive calls exceeds the defined limit.
         if self.vm.runtime_limits.recursion_limit() <= self.recursion_depth() {
-            return Err(RuntimeLimitError::Recursion.into());
+            return Err(self.no_room(RuntimeLimitError::Recursion));
         }
         // Must throw if the stack size exceeds the defined maximum length.
         if self.vm.runtime_limits.stack_size_limit() <= self.vm.stack.stack.len() {
-            return Err(RuntimeLimitError::StackSize.into());
+            return Err(self.no_room(RuntimeLimitError::StackSize));
         }
 
         Ok(())
     }
 
-    /// Checks if there is room for another run of the VM, whose frame has been pushed.
+    /// Checks if there is room for another run of the VM, for a frame that is or will be the one at
+    /// `depth`.
     ///
     /// A generator that is resumed and the code of an `eval` run without the call of a function,
     /// so the number of calls is checked here as well. The limit is one more than that of a call:
     /// a function that native code calls counts twice from here on, by its frame and by its run.
-    fn check_run_limits(&self) -> JsResult<()> {
-        let limit = self.vm.runtime_limits.recursion_limit().saturating_add(1);
-        if limit < self.recursion_depth() {
-            return Err(RuntimeLimitError::Recursion.into());
+    pub(crate) fn check_run_limits(&mut self, depth: usize) -> JsResult<()> {
+        if self.vm.runtime_limits.recursion_limit().saturating_add(1) < depth {
+            return Err(self.no_room(RuntimeLimitError::Recursion));
         }
         if self.host_hooks.is_native_stack_low() {
-            return Err(RuntimeLimitError::StackSize.into());
+            return Err(self.no_room(RuntimeLimitError::StackSize));
         }
 
         Ok(())
+    }
+
+    /// The error of code that has no room, which the host lets ECMAScript code catch or not.
+    #[cold]
+    #[inline(never)]
+    fn no_room(&mut self, limit: RuntimeLimitError) -> JsError {
+        if self.host_hooks().is_runtime_limit_catchable(limit, self) {
+            JsNativeError::runtime_limit(limit).into()
+        } else {
+            limit.into()
+        }
     }
 }
 

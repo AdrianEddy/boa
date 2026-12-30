@@ -1,4 +1,4 @@
-use boa_engine::{Context, JsValue, Source};
+use boa_engine::{Context, JsValue, Source, error::RuntimeLimitError};
 
 fn main() {
     // Create the JavaScript context.
@@ -80,5 +80,19 @@ fn main() {
 
     // Run exceeding limit by 1 and assert that it fails.
     let result = context.eval(Source::from_bytes("factorial(11)"));
-    assert!(result.is_err());
+    let error = result.unwrap_err();
+    assert_eq!(error.runtime_limit(), Some(RuntimeLimitError::Recursion));
+
+    // In JavaScript, the error is a `RangeError` that can be caught.
+    // `HostHooks::is_runtime_limit_catchable` can change that.
+    let result = context.eval(Source::from_bytes(
+        r"
+            try {
+                factorial(11);
+            } catch (e) {
+                e instanceof RangeError;
+            }
+        ",
+    ));
+    assert_eq!(result, Ok(JsValue::new(true)));
 }

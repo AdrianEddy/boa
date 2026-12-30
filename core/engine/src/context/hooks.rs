@@ -2,6 +2,7 @@ use crate::{
     Context, JsResult, JsString, JsValue,
     builtins::{Promise, promise::OperationType},
     context::intrinsics::Intrinsics,
+    error::RuntimeLimitError,
     job::JobCallback,
     object::{JsFunction, JsObject},
     realm::Realm,
@@ -221,8 +222,9 @@ pub trait HostHooks {
     ///
     /// The engine asks this hook each time native code makes it run ECMAScript code: a function, a
     /// generator, a script, a module or an `eval`. If the hook returns `true`, that code doesn't run,
-    /// though a script and an `eval` have made their declarations by then. Its caller gets a
-    /// [`RuntimeLimitError::StackSize`], which ECMAScript code can't catch.
+    /// though a script and an `eval` have made their declarations by then. Its caller gets the error
+    /// of [`RuntimeLimitError::StackSize`], which ECMAScript code can catch if
+    /// [`HostHooks::is_runtime_limit_catchable`] says so.
     ///
     /// A recursion with no ECMAScript code in it doesn't ask and can still overflow the stack. Examples
     /// are the text of deeply nested arrays, a long chain of proxies, and an array whose `join` is
@@ -236,10 +238,38 @@ pub trait HostHooks {
     /// - It should be cheap, because every callback of a native function asks it.
     ///
     /// The default implementation returns `false`.
-    ///
-    /// [`RuntimeLimitError::StackSize`]: crate::error::RuntimeLimitError::StackSize
     fn is_native_stack_low(&self) -> bool {
         false
+    }
+
+    /// Whether ECMAScript code can catch the error of a runtime limit that it has just reached.
+    ///
+    /// The engine asks this hook each time it refuses to run code: at the limit of nested calls
+    /// ([`RuntimeLimitError::Recursion`]), and where the stack is full, its own or the native one
+    /// ([`RuntimeLimitError::StackSize`], [`HostHooks::is_native_stack_low`]). If the hook returns
+    /// `true`, the caller gets a `RangeError`, an exception like any other: `catch` and `finally`
+    /// blocks run, and a promise is rejected with it. If it returns `false`, the error is an
+    /// [`EngineError::RuntimeLimit`], which goes past all of them to the host.
+    ///
+    /// Code that catches the error can go on for ever, as code with an endless loop can:
+    /// `function f() { try { f() } catch { f() } }` reaches the limit so often that the number
+    /// doubles with each call that the limit allows. A host can end it by counting what it is asked.
+    ///
+    /// [`RuntimeLimitError::LoopIteration`] isn't asked about. Its error can never be caught.
+    ///
+    /// # Requirements
+    ///
+    /// - It must not run ECMAScript code, for which there is no room.
+    ///
+    /// The default implementation returns `true`.
+    ///
+    /// [`EngineError::RuntimeLimit`]: crate::error::EngineError::RuntimeLimit
+    fn is_runtime_limit_catchable(
+        &self,
+        _limit: RuntimeLimitError,
+        _context: &mut Context,
+    ) -> bool {
+        true
     }
 
     /// Calls a member of an object that isn't a function, for a host whose objects have members that a script can call all the
