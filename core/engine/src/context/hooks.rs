@@ -220,22 +220,27 @@ pub trait HostHooks {
     /// bytes of the native stack. On a thread with a small stack, or deep within the host's own
     /// calls, the stack can overflow before a limit is reached, and that ends the process.
     ///
-    /// The engine asks this hook each time native code makes it run ECMAScript code: a function, a
-    /// generator, a script, a module or an `eval`. If the hook returns `true`, that code doesn't run,
-    /// though a script and an `eval` have made their declarations by then. Its caller gets the error
-    /// of [`RuntimeLimitError::StackSize`], which ECMAScript code can catch if
+    /// The engine asks this hook each time native code makes it run ECMAScript code (a function, a
+    /// generator, a script, a module or an `eval`), and each time native code calls a native
+    /// function, asks a proxy, or goes one level deeper into an object to flatten it or to turn it
+    /// into JSON. If the hook returns `true`, that doesn't happen, though a script and an `eval` have
+    /// made their declarations by then. Its caller gets the error of
+    /// [`RuntimeLimitError::StackSize`], which ECMAScript code can catch if
     /// [`HostHooks::is_runtime_limit_catchable`] says so.
     ///
-    /// A recursion with no ECMAScript code in it doesn't ask and can still overflow the stack. Examples
-    /// are the text of deeply nested arrays, a long chain of proxies, and an array whose `join` is
-    /// `Array.prototype.toString`.
+    /// The functions that settle a promise or go on with an `async` function are called without
+    /// asking, because they can't fail by the specification.
+    ///
+    /// The parser doesn't ask, so deeply nested source text can still overflow the stack. Neither
+    /// does what goes along a chain of objects that is as long as it was made: the search along the
+    /// prototypes of ordinary objects, and the search for the target of a proxy or a bound function
+    /// in `Array.isArray`, `instanceof` and `Reflect.construct`.
     ///
     /// # Requirements
     ///
-    /// - It must return `true` early enough to leave room for what doesn't ask: the native
-    ///   functions of the engine and the host, and the parser and compiler for the code of an
-    ///   `eval`.
-    /// - It should be cheap, because every callback of a native function asks it.
+    /// - It must return `true` early enough to leave room for what doesn't ask: a single native
+    ///   function of the engine or the host, and the parser and compiler for the code of an `eval`.
+    /// - It should be cheap, because every call by a native function asks it.
     ///
     /// The default implementation returns `false`.
     fn is_native_stack_low(&self) -> bool {

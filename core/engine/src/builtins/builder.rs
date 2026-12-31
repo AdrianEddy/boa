@@ -525,6 +525,7 @@ impl BuiltInCallable<'_> {
                 constructor: None,
                 construct: None,
                 realm: Some(self.realm.clone()),
+                never_refused: false,
             },
             vec![JsValue::new(self.length), JsValue::new(self.name)],
         );

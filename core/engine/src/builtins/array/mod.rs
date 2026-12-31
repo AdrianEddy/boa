@@ -1921,16 +1921,18 @@ impl Array {
                     let element_len = element.length_of_array_like(context)?;
 
                     // 4. Set targetIndex to ? FlattenIntoArray(target, element, elementLen, targetIndex, newDepth)
-                    target_index = Self::flatten_into_array(
-                        target,
-                        &element,
-                        element_len,
-                        target_index,
-                        new_depth,
-                        None,
-                        &JsValue::undefined(),
-                        context,
-                    )?;
+                    target_index = context.nested(|context| {
+                        Self::flatten_into_array(
+                            target,
+                            &element,
+                            element_len,
+                            target_index,
+                            new_depth,
+                            None,
+                            &JsValue::undefined(),
+                            context,
+                        )
+                    })?;
 
                 // vi. Else
                 } else {

@@ -390,13 +390,15 @@ impl Json {
                     let child_node = children.and_then(|c| c.get(i as usize));
                     // 1. Let prop be ! ToString(𝔽(I)).
                     // 2. Let newElement be ? InternalizeJSONProperty(val, prop, reviver).
-                    let new_element = Self::internalize_json_property(
-                        &obj,
-                        i.into(),
-                        reviver,
-                        child_node,
-                        context,
-                    )?;
+                    let new_element = context.nested(|context| {
+                        Self::internalize_json_property(
+                            &obj,
+                            i.into(),
+                            reviver,
+                            child_node,
+                            context,
+                        )
+                    })?;
 
                     // 3. If newElement is undefined, then
                     if new_element.is_undefined() {
@@ -434,13 +436,15 @@ impl Json {
                         entries.and_then(|e| e.iter().rfind(|(k, _)| k == &p_std).map(|(_, v)| v));
 
                     // 1. Let newElement be ? InternalizeJSONProperty(val, P, reviver).
-                    let new_element = Self::internalize_json_property(
-                        &obj,
-                        p.clone(),
-                        reviver,
-                        child_node,
-                        context,
-                    )?;
+                    let new_element = context.nested(|context| {
+                        Self::internalize_json_property(
+                            &obj,
+                            p.clone(),
+                            reviver,
+                            child_node,
+                            context,
+                        )
+                    })?;
 
                     // 2. If newElement is undefined, then
                     if new_element.is_undefined() {
@@ -871,11 +875,13 @@ impl Json {
             // a. Let isArray be ? IsArray(value).
             // b. If isArray is true, return ? SerializeJSONArray(state, value).
             // c. Return ? SerializeJSONObject(state, value).
-            return if obj.is_array_abstract()? {
-                Ok(Some(Self::serialize_json_array(state, &obj, context)?))
-            } else {
-                Ok(Some(Self::serialize_json_object(state, &obj, context)?))
-            };
+            return context.nested(|context| {
+                if obj.is_array_abstract()? {
+                    Ok(Some(Self::serialize_json_array(state, &obj, context)?))
+                } else {
+                    Ok(Some(Self::serialize_json_object(state, &obj, context)?))
+                }
+            });
         }
 
         // 12. Return undefined.

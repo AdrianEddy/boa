@@ -20,7 +20,7 @@ use crate::{
     js_string,
     native_function::NativeFunction,
     object::{
-        CONSTRUCTOR, FunctionObjectBuilder, JsFunction, JsObject,
+        CONSTRUCTOR, FunctionObjectBuilder, JsFunction, JsObject, JsPromise,
         internal_methods::get_prototype_from_constructor,
     },
     property::Attribute,
@@ -234,6 +234,16 @@ impl PromiseCapability {
             resolve: JsValue,
         }
 
+        // %Promise% does nothing that a script can see or change, and can't fail. So a promise of
+        // the engine's own is made here also where there is no room for a call.
+        if *c == context.intrinsics().constructors().promise().constructor() {
+            let (promise, functions) = JsPromise::new_pending(context);
+            return Ok(Self {
+                promise: promise.into(),
+                functions,
+            });
+        }
+
         // 1. If IsConstructor(C) is false, throw a TypeError exception.
         if !c.is_constructor() {
             return Err(JsNativeError::typ()
@@ -286,6 +296,7 @@ impl PromiseCapability {
         )
         .name("")
         .length(2)
+        .never_refused()
         .build()
         .into();
 
@@ -2540,6 +2551,7 @@ impl Promise {
         .name("")
         .length(1)
         .constructor(false)
+        .never_refused()
         .build();
 
         // 10. Set reject.[[Promise]] to promise.
@@ -2575,6 +2587,7 @@ impl Promise {
         .name("")
         .length(1)
         .constructor(false)
+        .never_refused()
         .build();
 
         // 12. Return the Record { [[Resolve]]: resolve, [[Reject]]: reject }.

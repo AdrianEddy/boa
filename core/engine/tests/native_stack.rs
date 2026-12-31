@@ -257,6 +257,7 @@ fn a_json_module_is_refused_on_a_low_stack() {
         let loading = module.expect("a module").load(context);
         host.low.set(true);
         let result = context.run_jobs();
+        host.low.set(false);
         if catchable {
             result.expect("the jobs");
             assert_eq!(rejection(Ok(loading), source, context), RANGE_ERROR);
@@ -348,6 +349,18 @@ fn a_recursion_through_native_code_ends_before_the_native_stack_does() {
             "function* g() { for (const x of g()); } [...g()]",
         ),
         ("a reviver", "function f() { JSON.parse('1', f); } f()"),
+        (
+            "a native accessor",
+            "var o = {}; Object.defineProperty(o, 'x', { get: Reflect.get.bind(null, o, 'x') }); o.x",
+        ),
+        (
+            "a proxy's handler",
+            "var h = {}, p = new Proxy({}, h); Object.setPrototypeOf(h, p); p.x",
+        ),
+        (
+            "JSON",
+            "function more() { return { get a() { return more(); } }; } JSON.stringify(more())",
+        ),
     ] {
         let recursion = move || {
             let base = stack_address();
@@ -357,6 +370,7 @@ fn a_recursion_through_native_code_ends_before_the_native_stack_does() {
                 .expect("a context");
             let limits = context.runtime_limits_mut();
             limits.set_recursion_limit(usize::MAX);
+            limits.set_native_recursion_limit(usize::MAX);
             limits.set_stack_size_limit(usize::MAX);
             let error = context.eval(Source::from_bytes(source)).expect_err(name);
             assert_eq!(error.runtime_limit(), Some(RuntimeLimitError::StackSize));

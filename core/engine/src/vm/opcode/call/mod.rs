@@ -512,6 +512,7 @@ async fn load_dyn_import(
             cap.clone(),
         ),
     )
+    .never_refused()
     .build();
 
     // 6. Let linkAndEvaluateClosure be a new Abstract Closure with no parameters that captures module, promiseCapability, and onRejected and performs the following steps when called:
@@ -555,6 +556,7 @@ async fn load_dyn_import(
                         (module.clone(), cap.clone()),
                     ),
                 )
+                .never_refused()
                 .build();
 
                 // f. Perform PerformPromiseThen(evaluatePromise, onFulfilled, onRejected).
@@ -572,6 +574,7 @@ async fn load_dyn_import(
             (module.clone(), cap.clone(), on_rejected.clone()),
         ),
     )
+    .never_refused()
     .build();
 
     // 8. Perform PerformPromiseThen(loadPromise, linkAndEvaluate, onRejected).

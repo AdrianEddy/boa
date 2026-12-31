@@ -398,6 +398,7 @@ pub struct FunctionObjectBuilder<'realm> {
     construct: Option<NativeFunction>,
     name: JsString,
     length: usize,
+    never_refused: bool,
 }
 
 impl<'realm> FunctionObjectBuilder<'realm> {
@@ -412,6 +413,7 @@ impl<'realm> FunctionObjectBuilder<'realm> {
             construct: None,
             name: js_string!(),
             length: 0,
+            never_refused: false,
         }
     }
 
@@ -472,6 +474,14 @@ impl<'realm> FunctionObjectBuilder<'realm> {
         self
     }
 
+    /// Let the function be called also where there is no room for a call. See
+    /// [`InternalObjectMethods::never_refused`][crate::object::internal_methods::InternalObjectMethods].
+    #[must_use]
+    pub(crate) const fn never_refused(mut self) -> Self {
+        self.never_refused = true;
+        self
+    }
+
     /// Build the function object.
     #[must_use]
     pub fn build(self) -> JsFunction {
@@ -482,6 +492,7 @@ impl<'realm> FunctionObjectBuilder<'realm> {
                 constructor: self.constructor,
                 construct: self.construct,
                 realm: Some(self.realm.clone()),
+                never_refused: self.never_refused,
             },
             vec![self.length.into(), self.name.into()],
         );
@@ -933,6 +944,7 @@ impl<'ctx> ConstructorBuilder<'ctx> {
                 constructor: self.kind,
                 construct: None,
                 realm: Some(self.context.realm().clone()),
+                never_refused: false,
             };
             let internal_methods = data.internal_methods();
             let mut constructor = Object {

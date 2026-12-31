@@ -432,6 +432,25 @@ impl JsObject {
         args: &[JsValue],
         context: &mut Context,
     ) -> JsResult<JsValue> {
+        if self.vtable().never_refused {
+            return self.call_with_room(this, args, context);
+        }
+
+        context.enter_native_code()?;
+        let result = self.call_with_room(this, args, context);
+        context.leave_native_code();
+        result
+    }
+
+    /// Does what [`JsObject::call`] does, where the caller has found room for it.
+    #[track_caller]
+    #[inline]
+    fn call_with_room(
+        &self,
+        this: &JsValue,
+        args: &[JsValue],
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
         // SKIP: 1. If argumentsList is not present, set argumentsList to a new empty List.
         // SKIP: 2. If IsCallable(F) is false, throw a TypeError exception.
         // NOTE(HalidOdat): For object's that are not callable we implement a special __call__ internal method
@@ -461,7 +480,7 @@ impl JsObject {
         }
 
         context.vm.host_call_depth += 1;
-        let result = context.run().consume();
+        let result = context.run_with_room().consume();
         context.vm.host_call_depth = context.vm.host_call_depth.saturating_sub(1);
 
         context.vm.pop_frame().js_expect("frame must exist")?;
@@ -484,6 +503,21 @@ impl JsObject {
     #[track_caller]
     #[inline]
     pub fn construct(
+        &self,
+        args: &[JsValue],
+        new_target: Option<&Self>,
+        context: &mut Context,
+    ) -> JsResult<Self> {
+        context.enter_native_code()?;
+        let result = self.construct_with_room(args, new_target, context);
+        context.leave_native_code();
+        result
+    }
+
+    /// Does what [`JsObject::construct`] does, where the caller has found room for it.
+    #[track_caller]
+    #[inline]
+    fn construct_with_room(
         &self,
         args: &[JsValue],
         new_target: Option<&Self>,
@@ -523,7 +557,7 @@ impl JsObject {
         }
 
         context.vm.host_call_depth += 1;
-        let result = context.run().consume();
+        let result = context.run_with_room().consume();
         context.vm.host_call_depth = context.vm.host_call_depth.saturating_sub(1);
 
         context.vm.pop_frame().js_expect("frame must exist")?;

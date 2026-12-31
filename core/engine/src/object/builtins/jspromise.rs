@@ -1294,6 +1294,7 @@ impl JsPromise {
         )
         .name(js_string!())
         .length(1)
+        .never_refused()
         .build();
 
         let stack = context.vm.stack.clone();
@@ -1360,6 +1361,7 @@ impl JsPromise {
         )
         .name(js_string!())
         .length(1)
+        .never_refused()
         .build();
 
         // 7. Perform PerformPromiseThen(promise, onFulfilled, onRejected).

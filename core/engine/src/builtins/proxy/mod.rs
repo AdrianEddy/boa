@@ -16,7 +16,7 @@ use crate::object::internal_methods::InternalMethodCallContext;
 use crate::value::JsVariant;
 use crate::{
     Context, JsArgs, JsResult, JsString, JsValue,
-    builtins::{BuiltInObject, array},
+    builtins::{BuiltInObject, array, function::OrdinaryFunction},
     context::intrinsics::{Intrinsics, StandardConstructor, StandardConstructors},
     error::JsNativeError,
     js_string,
@@ -48,21 +48,35 @@ pub struct Proxy {
     get_for_change: Option<GetForChange>,
 }
 
+/// An internal method that runs if there is room for it.
+///
+/// The target and the handler of a proxy can lead back to the proxy, or to a long chain of others.
+macro_rules! nested {
+    ($method:ident($($argument:ident),*)) => {
+        |proxy, $($argument,)* context| {
+            context.enter_native_code()?;
+            let result = $method(proxy, $($argument,)* context);
+            context.leave_native_code();
+            result
+        }
+    };
+}
+
 impl JsData for Proxy {
     fn internal_methods(&self) -> &'static InternalObjectMethods {
         static BASIC: InternalObjectMethods = InternalObjectMethods {
-            __get_prototype_of__: Some(proxy_exotic_get_prototype_of),
-            __set_prototype_of__: proxy_exotic_set_prototype_of,
-            __is_extensible__: proxy_exotic_is_extensible,
-            __prevent_extensions__: proxy_exotic_prevent_extensions,
-            __get_own_property__: proxy_exotic_get_own_property,
-            __define_own_property__: proxy_exotic_define_own_property,
-            __has_property__: proxy_exotic_has_property,
-            __try_get__: proxy_exotic_try_get,
-            __get__: proxy_exotic_get,
-            __set__: proxy_exotic_set,
-            __delete__: proxy_exotic_delete,
-            __own_property_keys__: proxy_exotic_own_property_keys,
+            __get_prototype_of__: Some(nested!(proxy_exotic_get_prototype_of())),
+            __set_prototype_of__: nested!(proxy_exotic_set_prototype_of(prototype)),
+            __is_extensible__: nested!(proxy_exotic_is_extensible()),
+            __prevent_extensions__: nested!(proxy_exotic_prevent_extensions()),
+            __get_own_property__: nested!(proxy_exotic_get_own_property(key)),
+            __define_own_property__: nested!(proxy_exotic_define_own_property(key, descriptor)),
+            __has_property__: nested!(proxy_exotic_has_property(key)),
+            __try_get__: nested!(proxy_exotic_try_get(key, receiver)),
+            __get__: nested!(proxy_exotic_get(key, receiver)),
+            __set__: nested!(proxy_exotic_set(key, value, receiver)),
+            __delete__: nested!(proxy_exotic_delete(key)),
+            __own_property_keys__: nested!(proxy_exotic_own_property_keys()),
             ordinary_named_get: false,
             ordinary_named_set: false,
             answers_for_itself: true,
@@ -1209,6 +1223,18 @@ fn proxy_exotic_call(
     // 8. Return ? Call(trap, handler, « target, thisArgument, argArray »).
     let _func = context.vm.stack.pop();
     let this = context.vm.stack.pop();
+
+    // The trap can be the proxy itself, or a function bound to it. So it is a call of its own, for
+    // which there has to be room. That of an ECMAScript function asks by itself.
+    if !trap.is::<OrdinaryFunction>() {
+        let result = trap.call(
+            &handler.into(),
+            &[target.into(), this, arg_array.into()],
+            context,
+        )?;
+        context.vm.stack.push(result);
+        return Ok(CallValue::Complete);
+    }
 
     context.vm.stack.push(handler); // This
     context.vm.stack.push(trap.clone()); // Function

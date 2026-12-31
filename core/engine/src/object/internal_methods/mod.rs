@@ -414,6 +414,7 @@ pub(crate) const ORDINARY_INTERNAL_METHODS: InternalObjectMethods = InternalObje
     __get_name__: None,
     __set_name__: None,
     answers_for_itself: false,
+    never_refused: false,
 };
 
 /// The internal representation of the internal methods of a `JsObject`.
@@ -424,7 +425,11 @@ pub(crate) const ORDINARY_INTERNAL_METHODS: InternalObjectMethods = InternalObje
 ///
 /// For a guide on how to implement exotic internal methods, see `ORDINARY_INTERNAL_METHODS`.
 #[derive(Debug, Clone, Copy)]
-#[allow(clippy::type_complexity, clippy::struct_field_names)]
+#[allow(
+    clippy::type_complexity,
+    clippy::struct_field_names,
+    clippy::struct_excessive_bools
+)]
 pub struct InternalObjectMethods {
     /// `None` for the ordinary method. Other methods have to know whether an object has that one, and a function's address
     /// doesn't tell, as a function can have several.
@@ -508,6 +513,25 @@ pub struct InternalObjectMethods {
 
     /// See [`JsObject::answers_for_itself`].
     pub(crate) answers_for_itself: bool,
+
+    /// Whether [`JsObject::call`] calls the function also where there is no room for a call.
+    ///
+    /// Only for functions of the engine whose caller has nowhere to go with the error: those that
+    /// settle a promise and those that go on with an `async` function or a module. And for the
+    /// executor of a promise's capability: the constructor of a promise makes a rejection of what the
+    /// executor throws, so the capability would lack its functions and the error be another one.
+    ///
+    /// They can't nest without an end. ECMAScript code gets hold of the resolving functions of a
+    /// promise and of the executor only. The executor and the function that rejects call nothing.
+    /// The one that resolves reads the `then` of its argument, once. As a getter such a function has
+    /// no argument to go on with, and every other way on is a call or a proxy, for which there has to
+    /// be room.
+    ///
+    /// The functions that a combinator such as `Promise.all` gives to `then` aren't among them, for
+    /// they can be chained: one of them can be what another resolves. The job that calls one of them
+    /// as a rule has nothing nested around it, so it finds room unless a host runs its jobs where
+    /// there is none. Then no other code finds any either.
+    pub(crate) never_refused: bool,
 }
 
 /// What an object says at once of a name that a script reads in a `with` statement.

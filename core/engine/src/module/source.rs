@@ -1496,6 +1496,7 @@ impl SourceTextModule {
                 module_self.clone(),
             ),
         )
+        .never_refused()
         .build();
 
         // 6. Let rejectedClosure be a new Abstract Closure with parameters (error) that captures module and performs the following steps when called:
@@ -1513,6 +1514,7 @@ impl SourceTextModule {
                 module_self.clone(),
             ),
         )
+        .never_refused()
         .build();
 
         // 8. Perform PerformPromiseThen(capability.[[Promise]], onFulfilled, onRejected).

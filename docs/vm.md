@@ -318,14 +318,19 @@ skip the full lookup. On a miss, we do the lookup and update the cache.
 Embedders can constrain the VM through `RuntimeLimits`. By default we allow 512 levels of
 recursion, 10240 values on the stack, and practically unlimited loop iterations. The first two
 get checked when an ECMAScript function is called, the recursion also when native code starts
-any other code (the body of a generator, an `eval`), and the iterations inside loops. A native
-function can always be called.
+any other code (the body of a generator, an `eval`), and the iterations inside loops. ECMAScript
+code can always call a native function. Native code that calls native functions or asks proxies
+is counted apart, by default up to 512 levels as well.
 
-Code that exceeds one of the first two limits gets a `RangeError`, as in other engines: an
-exception that `catch` gets, and that unwinds the calls that were too many. The limit of loop
-iterations is there to end code, so its error is a non-catchable `RuntimeLimitError` that bypasses
-all exception handlers. An embedder can make the other two non-catchable as well, always or after
-a while, with `HostHooks::is_runtime_limit_catchable`.
+That is a limit of its own, `RuntimeLimits::set_native_recursion_limit`. An embedder that lowers
+the recursion limit for the sake of a small native stack has to lower this one too, or say in
+`HostHooks::is_native_stack_low` when the stack is nearly full.
+
+Code that exceeds a limit gets a `RangeError`, as in other engines: an exception that `catch`
+gets, and that unwinds the calls that were too many. Only the limit of loop iterations is there
+to end code, so its error is a non-catchable `RuntimeLimitError` that bypasses all exception
+handlers. An embedder can make the others non-catchable as well, always or after a while, with
+`HostHooks::is_runtime_limit_catchable`.
 
 ## Understanding the trace output
 

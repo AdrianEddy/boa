@@ -632,6 +632,7 @@ impl AsyncGenerator {
         )
         .name(js_string!())
         .length(1)
+        .never_refused()
         .build();
 
         // 13. Let rejectedClosure be a new Abstract Closure with parameters (reason) that captures generator and performs the following steps when called:
@@ -663,6 +664,7 @@ impl AsyncGenerator {
         )
         .name(js_string!())
         .length(1)
+        .never_refused()
         .build();
 
         // 15. Perform PerformPromiseThen(promise, onFulfilled, onRejected).

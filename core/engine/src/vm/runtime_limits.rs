@@ -2,7 +2,10 @@
 ///
 /// Code that reaches the limit of loop iterations ends with an error that it can't catch. At the
 /// limit of the stack size and of the recursion it gets a `RangeError`, which it can catch if
-/// [`HostHooks::is_runtime_limit_catchable`] says so. A native function can always be called.
+/// [`HostHooks::is_runtime_limit_catchable`] says so.
+///
+/// ECMAScript code can always call a native function. How deep native code may be nested in native
+/// code has a limit of its own, and code that reaches it gets the error of the recursion limit.
 ///
 /// [`HostHooks::is_runtime_limit_catchable`]: crate::context::HostHooks::is_runtime_limit_catchable
 #[derive(Debug, Clone, Copy)]
@@ -18,6 +21,9 @@ pub struct RuntimeLimits {
 
     /// Max function recursion limit
     recursion: usize,
+
+    /// Max depth of native code in native code.
+    native_recursion: usize,
 }
 
 impl Default for RuntimeLimits {
@@ -26,6 +32,7 @@ impl Default for RuntimeLimits {
         Self {
             loop_iteration: u64::MAX,
             recursion: 512,
+            native_recursion: 512,
             backtrace_limit: 50,
             stack_size: 1024 * 10,
         }
@@ -99,5 +106,26 @@ impl RuntimeLimits {
     #[inline]
     pub fn set_recursion_limit(&mut self, value: usize) {
         self.recursion = value;
+    }
+
+    /// Get the limit on how deep native code may be nested in native code.
+    ///
+    /// Default is 512.
+    #[inline]
+    #[must_use]
+    pub const fn native_recursion_limit(&self) -> usize {
+        self.native_recursion
+    }
+
+    /// Set the limit on how deep native code may be nested in native code before an error is thrown.
+    ///
+    /// Each call by native code counts, each question to a proxy, and each level of an object that
+    /// is flattened or turned into JSON. The text of an array takes two calls for each array in it:
+    /// its `toString`, and the `join` that this calls. The limit has to keep the native stack from
+    /// overflowing, unless the host says how much of it is left
+    /// ([`HostHooks::is_native_stack_low`][crate::context::HostHooks::is_native_stack_low]).
+    #[inline]
+    pub fn set_native_recursion_limit(&mut self, value: usize) {
+        self.native_recursion = value;
     }
 }

@@ -94,6 +94,9 @@ pub struct Vm {
     /// [`JsObject::construct`](crate::object::JsObject::construct).
     pub(crate) host_call_depth: usize,
 
+    /// How deep native code is nested in native code. See [`Context::enter_native_code`].
+    native_depth: usize,
+
     pub(crate) shadow_stack: ShadowStack,
 
     #[cfg(feature = "trace")]
@@ -430,6 +433,7 @@ impl Vm {
             runtime_limits: RuntimeLimits::default(),
             native_active_function: None,
             host_call_depth: 0,
+            native_depth: 0,
             shadow_stack: ShadowStack::default(),
             #[cfg(feature = "trace")]
             trace: false,
@@ -1067,10 +1071,8 @@ impl Context {
 
     /// Checks if there is room for the call of an ECMAScript function.
     ///
-    /// The call of a native function isn't checked. It pushes no frame and leaves no value on the
-    /// stack, and what it runs is checked by itself. Besides, the engine calls native functions
-    /// that can't fail by the specification, such as the resolving functions of a promise, also
-    /// from the last function that has found room.
+    /// The call of a native function isn't checked: it pushes no frame and leaves no value on the
+    /// stack. What it calls is, by [`Context::enter_native_code`].
     pub(crate) fn check_runtime_limits(&mut self) -> JsResult<()> {
         // Must throw if the number of recursive calls exceeds the defined limit.
         if self.vm.runtime_limits.recursion_limit() <= self.recursion_depth() {
@@ -1099,6 +1101,41 @@ impl Context {
         }
 
         Ok(())
+    }
+
+    /// Goes one level deeper into native code, if there is room for it. Whoever has entered has to
+    /// [leave][Context::leave_native_code] on every way out.
+    ///
+    /// Native code can come back to itself with no ECMAScript code in between, which would be
+    /// checked: an error whose `message` is the error itself, a getter that is a bound
+    /// `Reflect.get`, a proxy whose handler inherits from the proxy. So it has to enter where it
+    /// does what a script decides: it calls a function, asks a proxy, or goes into an object that a
+    /// getter may have made.
+    #[inline]
+    pub(crate) fn enter_native_code(&mut self) -> JsResult<()> {
+        if self.vm.runtime_limits.native_recursion_limit() <= self.vm.native_depth {
+            return Err(self.no_room(RuntimeLimitError::Recursion));
+        }
+        if self.host_hooks.is_native_stack_low() {
+            return Err(self.no_room(RuntimeLimitError::StackSize));
+        }
+
+        self.vm.native_depth += 1;
+        Ok(())
+    }
+
+    /// Leaves what [`Context::enter_native_code`] has entered.
+    #[inline]
+    pub(crate) fn leave_native_code(&mut self) {
+        self.vm.native_depth -= 1;
+    }
+
+    /// Runs `code` one level deeper in native code, if there is room for it.
+    pub(crate) fn nested<T>(&mut self, code: impl FnOnce(&mut Self) -> JsResult<T>) -> JsResult<T> {
+        self.enter_native_code()?;
+        let result = code(self);
+        self.leave_native_code();
+        result
     }
 
     /// The error of code that has no room, which the host lets ECMAScript code catch or not.

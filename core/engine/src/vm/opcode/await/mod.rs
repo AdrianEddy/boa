@@ -86,6 +86,7 @@ impl Await {
         )
         .name(js_string!())
         .length(1)
+        .never_refused()
         .build();
 
         // 5. Let rejectedClosure be a new Abstract Closure with parameters (reason) that captures asyncContext and performs the following steps when called:
@@ -116,6 +117,7 @@ impl Await {
         )
         .name(js_string!())
         .length(1)
+        .never_refused()
         .build();
 
         // 7. Perform PerformPromiseThen(promise, onFulfilled, onRejected).

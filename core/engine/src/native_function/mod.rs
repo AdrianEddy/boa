@@ -85,6 +85,9 @@ pub struct NativeFunctionObject {
 
     /// The [`Realm`] in which the function is defined, or `None` if the realm is uninitialized.
     pub(crate) realm: Option<Realm>,
+
+    /// See [`InternalObjectMethods::never_refused`].
+    pub(crate) never_refused: bool,
 }
 
 // SAFETY: this traces all fields that need to be traced by the GC.
@@ -103,6 +106,11 @@ impl JsData for NativeFunctionObject {
             ..ORDINARY_INTERNAL_METHODS
         };
 
+        static NEVER_REFUSED: InternalObjectMethods = InternalObjectMethods {
+            never_refused: true,
+            ..FUNCTION
+        };
+
         static CONSTRUCTOR: InternalObjectMethods = InternalObjectMethods {
             __call__: Some(native_function_call),
             __construct__: Some(native_function_construct),
@@ -111,6 +119,8 @@ impl JsData for NativeFunctionObject {
 
         if self.constructor.is_some() {
             &CONSTRUCTOR
+        } else if self.never_refused {
+            &NEVER_REFUSED
         } else {
             &FUNCTION
         }
