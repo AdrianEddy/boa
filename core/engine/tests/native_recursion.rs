@@ -143,6 +143,37 @@ fn a_chain_of_functions_that_settle_promises_ends() {
     }
 }
 
+/// A proxy that its own target inherits from: whichever of the two is asked for a name that nobody has, the answer goes round.
+/// What the target has itself, and what asks the target alone, has an end.
+#[test]
+fn a_ring_of_a_proxy_and_its_target_ends() {
+    let ring = "var t = { own: 5 }, p = new Proxy(t, {}); Object.setPrototypeOf(t, p);";
+    for question in [
+        "t.x",
+        "t.x = 1",
+        "'x' in t",
+        "String(t)",
+        "String(p)",
+        "JSON.stringify(p)",
+        "Object.create(p).x",
+        "Reflect.get(p, 'x')",
+        "Reflect.has(p, 'x')",
+        "Function('p', 'with (p) { return x; }')(p)",
+    ] {
+        let context = &mut Context::default();
+        let body = format!("{ring} return {question};");
+        assert_eq!(answer(context, &body), "RangeError", "{question}");
+        let body = format!(
+            "{ring} return [p.own, Object.keys(p), delete p.x, Object.getPrototypeOf(p) === p, Object.getOwnPropertyDescriptor(p, 'x')];"
+        );
+        assert_eq!(
+            answer(context, &body),
+            "5,own,true,true,",
+            "after {question}"
+        );
+    }
+}
+
 /// A native function finds the same room as ever after a recursion was refused.
 #[test]
 fn the_count_goes_back() {
