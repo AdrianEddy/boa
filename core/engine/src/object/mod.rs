@@ -36,6 +36,7 @@ mod datatypes;
 mod dynamic_properties;
 mod jsobject;
 mod native_properties;
+pub(crate) mod native_proxy;
 mod operations;
 mod property_map;
 mod read_for_change;
@@ -48,6 +49,7 @@ pub use datatypes::JsData;
 pub use dynamic_properties::{DynamicObjectTemplate, DynamicProperties};
 pub use jsobject::*;
 pub use native_properties::{NativeObjectTemplate, NativeProperties};
+pub use native_proxy::{NativeProxyTraps, ProxyParts};
 pub use read_for_change::{GetForChange, ReadForChange};
 
 /// Const `constructor`, usually set on prototypes as a key to point to their respective constructor object.

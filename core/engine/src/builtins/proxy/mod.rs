@@ -22,11 +22,12 @@ use crate::{
     js_string,
     native_function::NativeFunction,
     object::{
-        GetForChange, JsData, JsFunction, JsObject, JsPrototype,
+        GetForChange, JsData, JsFunction, JsObject, JsPrototype, NativeProxyTraps,
         internal_methods::{
             CallValue, InternalMethodPropertyContext, InternalObjectMethods,
             ORDINARY_INTERNAL_METHODS, is_compatible_property_descriptor,
         },
+        native_proxy::native_proxy_methods,
         shape::slot::SlotAttributes,
     },
     property::{PropertyDescriptor, PropertyKey},
@@ -46,6 +47,10 @@ pub struct Proxy {
     // Not a trap of the handler, where a script could see it or put one.
     #[unsafe_ignore_trace]
     get_for_change: Option<GetForChange>,
+
+    // The traps of a native proxy, whose handler is then only the object that belongs to them.
+    #[unsafe_ignore_trace]
+    native: Option<&'static NativeProxyTraps>,
 }
 
 /// An internal method that runs if there is room for it.
@@ -61,6 +66,7 @@ macro_rules! nested {
         }
     };
 }
+pub(crate) use nested;
 
 impl JsData for Proxy {
     fn internal_methods(&self) -> &'static InternalObjectMethods {
@@ -97,6 +103,10 @@ impl JsData for Proxy {
         let Some(data) = &self.data else {
             return &BASIC;
         };
+
+        if self.native.is_some() {
+            return native_proxy_methods(&data.0);
+        }
 
         if data.0.is_constructor() {
             &CONSTRUCTOR
@@ -164,7 +174,26 @@ impl Proxy {
         Self {
             data: Some((target, handler)),
             get_for_change,
+            native: None,
         }
+    }
+
+    /// Creates a proxy that native traps answer for, with the object that belongs to them.
+    pub(crate) fn with_native_traps(
+        target: JsObject,
+        state: JsObject,
+        traps: &'static NativeProxyTraps,
+    ) -> Self {
+        Self {
+            data: Some((target, state)),
+            get_for_change: None,
+            native: Some(traps),
+        }
+    }
+
+    /// The traps of a native proxy.
+    pub(crate) const fn native_traps(&self) -> Option<&'static NativeProxyTraps> {
+        self.native
     }
 
     /// Get a reference to the proxy's target object, its `[[ProxyTarget]]`.
@@ -391,6 +420,17 @@ pub(crate) fn proxy_exotic_set_prototype_of(
         return Ok(false);
     }
 
+    check_set_prototype_of(&target, &val, context)
+}
+
+/// Checks the answer `true` of the trap `setPrototypeOf`.
+///
+/// It is the last part of [`proxy_exotic_set_prototype_of`], and native traps share it.
+pub(crate) fn check_set_prototype_of(
+    target: &JsObject,
+    val: &JsPrototype,
+    context: &mut Context,
+) -> JsResult<bool> {
     // 9. Let extensibleTarget be ? IsExtensible(target).
     // 10. If extensibleTarget is true, return true.
     if target.is_extensible(context)? {
@@ -401,7 +441,7 @@ pub(crate) fn proxy_exotic_set_prototype_of(
     let target_proto = target.__get_prototype_of__(context)?;
 
     // 12. If SameValue(V, targetProto) is false, throw a TypeError exception.
-    if val != target_proto {
+    if *val != target_proto {
         return Err(JsNativeError::typ()
             .with_message("Proxy trap failed to set prototype")
             .into());
@@ -484,6 +524,17 @@ pub(crate) fn proxy_exotic_prevent_extensions(
         .call(&handler.into(), &[target.clone().into()], context)?
         .to_boolean();
 
+    check_prevent_extensions(&target, boolean_trap_result, context)
+}
+
+/// Checks the answer of the trap `preventExtensions`.
+///
+/// It is the last part of [`proxy_exotic_prevent_extensions`], and native traps share it.
+pub(crate) fn check_prevent_extensions(
+    target: &JsObject,
+    boolean_trap_result: bool,
+    context: &mut Context,
+) -> JsResult<bool> {
     // 8. If booleanTrapResult is true, then
     if boolean_trap_result && target.is_extensible(context)? {
         // a. Let extensibleTarget be ? IsExtensible(target).
@@ -540,11 +591,31 @@ pub(crate) fn proxy_exotic_get_own_property(
             .into());
     }
 
+    let trap_result = trap_result_obj.is_object().then_some(trap_result_obj);
+    check_own_property(
+        &target,
+        key,
+        trap_result,
+        |trap_result_obj, context| trap_result_obj.to_property_descriptor(context),
+        context,
+    )
+}
+
+/// Checks the answer of the trap `getOwnPropertyDescriptor`, which `to_descriptor` converts when it is its turn.
+///
+/// It is the last part of [`proxy_exotic_get_own_property`], and native traps share it.
+pub(crate) fn check_own_property<T>(
+    target: &JsObject,
+    key: &PropertyKey,
+    trap_result: Option<T>,
+    to_descriptor: impl FnOnce(T, &mut Context) -> JsResult<PropertyDescriptor>,
+    context: &mut InternalMethodPropertyContext<'_>,
+) -> JsResult<Option<PropertyDescriptor>> {
     // 9. Let targetDesc be ? target.[[GetOwnProperty]](P).
     let target_desc = target.__get_own_property__(key, context)?;
 
     // 10. If trapResultObj is undefined, then
-    if trap_result_obj.is_undefined() {
+    let Some(trap_result) = trap_result else {
         if let Some(desc) = target_desc {
             // b. If targetDesc.[[Configurable]] is false, throw a TypeError exception.
             if !desc.expect_configurable() {
@@ -568,13 +639,13 @@ pub(crate) fn proxy_exotic_get_own_property(
 
         // a. If targetDesc is undefined, return undefined.
         return Ok(None);
-    }
+    };
 
     // 11. Let extensibleTarget be ? IsExtensible(target).
     let extensible_target = target.is_extensible(context)?;
 
     // 12. Let resultDesc be ? ToPropertyDescriptor(trapResultObj).
-    let result_desc = trap_result_obj.to_property_descriptor(context)?;
+    let result_desc = to_descriptor(trap_result, context)?;
 
     // 13. Call CompletePropertyDescriptor(resultDesc).
     let result_desc = result_desc.complete_property_descriptor();
@@ -667,6 +738,18 @@ pub(crate) fn proxy_exotic_define_own_property(
         return Ok(false);
     }
 
+    check_define_own_property(&target, key, &desc, context)
+}
+
+/// Checks the answer `true` of the trap `defineProperty`.
+///
+/// It is the last part of [`proxy_exotic_define_own_property`], and native traps share it.
+pub(crate) fn check_define_own_property(
+    target: &JsObject,
+    key: &PropertyKey,
+    desc: &PropertyDescriptor,
+    context: &mut InternalMethodPropertyContext<'_>,
+) -> JsResult<bool> {
     // 10. Let targetDesc be ? target.[[GetOwnProperty]](P).
     let target_desc = target.__get_own_property__(key, context)?;
 
@@ -772,6 +855,18 @@ pub(crate) fn proxy_exotic_has_property(
         )?
         .to_boolean();
 
+    check_has_property(&target, key, boolean_trap_result, context)
+}
+
+/// Checks the answer of the trap `has`.
+///
+/// It is the last part of [`proxy_exotic_has_property`], and native traps share it.
+pub(crate) fn check_has_property(
+    target: &JsObject,
+    key: &PropertyKey,
+    boolean_trap_result: bool,
+    context: &mut InternalMethodPropertyContext<'_>,
+) -> JsResult<bool> {
     // 8. If booleanTrapResult is false, then
     if !boolean_trap_result {
         // a. Let targetDesc be ? target.[[GetOwnProperty]](P).
@@ -870,6 +965,18 @@ pub(crate) fn proxy_exotic_get(
         )?
     };
 
+    check_get(&target, key, trap_result, context)
+}
+
+/// Checks the answer of the trap `get`.
+///
+/// It is the last part of [`proxy_exotic_get`], and native traps share it.
+pub(crate) fn check_get(
+    target: &JsObject,
+    key: &PropertyKey,
+    trap_result: JsValue,
+    context: &mut InternalMethodPropertyContext<'_>,
+) -> JsResult<JsValue> {
     // 8. Let targetDesc be ? target.[[GetOwnProperty]](P).
     let target_desc = target.__get_own_property__(key, context)?;
 
@@ -951,8 +1058,20 @@ pub(crate) fn proxy_exotic_set(
         return Ok(false);
     }
 
+    check_set(&target, &key, &value, context)
+}
+
+/// Checks the answer `true` of the trap `set`.
+///
+/// It is the last part of [`proxy_exotic_set`], and native traps share it.
+pub(crate) fn check_set(
+    target: &JsObject,
+    key: &PropertyKey,
+    value: &JsValue,
+    context: &mut InternalMethodPropertyContext<'_>,
+) -> JsResult<bool> {
     // 9. Let targetDesc be ? target.[[GetOwnProperty]](P).
-    let target_desc = target.__get_own_property__(&key, context)?;
+    let target_desc = target.__get_own_property__(key, context)?;
 
     // 10. If targetDesc is not undefined and targetDesc.[[Configurable]] is false, then
     if let Some(target_desc) = target_desc
@@ -961,7 +1080,7 @@ pub(crate) fn proxy_exotic_set(
         // a. If IsDataDescriptor(targetDesc) is true and targetDesc.[[Writable]] is false, then
         if target_desc.is_data_descriptor() && !target_desc.expect_writable() {
             // i. If SameValue(V, targetDesc.[[Value]]) is false, throw a TypeError exception.
-            if !JsValue::same_value(&value, target_desc.expect_value()) {
+            if !JsValue::same_value(value, target_desc.expect_value()) {
                 return Err(JsNativeError::typ()
                     .with_message("Proxy trap set unexpected data descriptor")
                     .into());
@@ -1026,6 +1145,17 @@ pub(crate) fn proxy_exotic_delete(
         return Ok(false);
     }
 
+    check_delete(&target, key, context)
+}
+
+/// Checks the answer `true` of the trap `deleteProperty`.
+///
+/// It is the last part of [`proxy_exotic_delete`], and native traps share it.
+pub(crate) fn check_delete(
+    target: &JsObject,
+    key: &PropertyKey,
+    context: &mut InternalMethodPropertyContext<'_>,
+) -> JsResult<bool> {
     // 9. Let targetDesc be ? target.[[GetOwnProperty]](P).
     match target.__get_own_property__(key, context)? {
         // 10. If targetDesc is undefined, return true.
@@ -1085,28 +1215,37 @@ pub(crate) fn proxy_exotic_own_property_keys(
     let trap_result_raw =
         trap_result_array.create_list_from_array_like(&[Type::String, Type::Symbol], context)?;
 
+    let trap_result = trap_result_raw
+        .iter()
+        .filter_map(|value| match value.variant() {
+            JsVariant::String(s) => Some(s.clone().into()),
+            JsVariant::Symbol(s) => Some(s.clone().into()),
+            _ => None,
+        })
+        .collect();
+
+    check_own_property_keys(&target, trap_result, context)
+}
+
+/// Checks the answer of the trap `ownKeys`.
+///
+/// It is the last part of [`proxy_exotic_own_property_keys`], and native traps share it.
+pub(crate) fn check_own_property_keys(
+    target: &JsObject,
+    trap_result: Vec<PropertyKey>,
+    context: &mut Context,
+) -> JsResult<Vec<PropertyKey>> {
     // 9. If trapResult contains any duplicate entries, throw a TypeError exception.
     let mut unchecked_result_keys: FxHashSet<PropertyKey> = FxHashSet::default();
-    let mut trap_result = Vec::new();
-    for value in &trap_result_raw {
-        match value.variant() {
-            JsVariant::String(s) => {
-                if !unchecked_result_keys.insert(s.clone().into()) {
-                    return Err(JsNativeError::typ()
-                        .with_message("Proxy trap result contains duplicate string property keys")
-                        .into());
-                }
-                trap_result.push(s.clone().into());
-            }
-            JsVariant::Symbol(s) => {
-                if !unchecked_result_keys.insert(s.clone().into()) {
-                    return Err(JsNativeError::typ()
-                        .with_message("Proxy trap result contains duplicate symbol property keys")
-                        .into());
-                }
-                trap_result.push(s.clone().into());
-            }
-            _ => {}
+    for key in &trap_result {
+        if !unchecked_result_keys.insert(key.clone()) {
+            return Err(JsNativeError::typ()
+                .with_message(if matches!(key, PropertyKey::Symbol(_)) {
+                    "Proxy trap result contains duplicate symbol property keys"
+                } else {
+                    "Proxy trap result contains duplicate string property keys"
+                })
+                .into());
         }
     }
 

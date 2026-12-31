@@ -5,7 +5,7 @@ use crate::{
     builtins::Proxy,
     js_string,
     native_function::{NativeFunction, NativeFunctionPointer},
-    object::{FunctionObjectBuilder, GetForChange, JsObject},
+    object::{FunctionObjectBuilder, GetForChange, JsObject, NativeProxyTraps},
     value::TryFromJs,
 };
 use boa_gc::{Finalize, Trace};
@@ -47,6 +47,28 @@ impl JsProxy {
             context.root_shape(),
             context.intrinsics().constructors().object().prototype(),
             Proxy::new(target, handler, get_for_change),
+        )
+        .upcast();
+
+        Self { inner: proxy }
+    }
+
+    /// Creates a proxy that answers by [native traps][NativeProxyTraps], without a handler.
+    ///
+    /// The traps get the target and `state`, an object for what they have to know that the target can't carry. To a script it is
+    /// a `Proxy` like any other.
+    #[must_use]
+    pub fn native(
+        target: JsObject,
+        state: Option<JsObject>,
+        traps: &'static NativeProxyTraps,
+        context: &Context,
+    ) -> Self {
+        let state = state.unwrap_or_else(|| target.clone());
+        let proxy = JsObject::from_proto_and_data_with_shared_shape(
+            context.root_shape(),
+            context.intrinsics().constructors().object().prototype(),
+            Proxy::with_native_traps(target, state, traps),
         )
         .upcast();
 
