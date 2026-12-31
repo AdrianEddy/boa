@@ -19,6 +19,7 @@ use crate::{
         weak_set::NativeWeakSet,
     },
     js_string,
+    object::RecursionLimiter,
     property::{PropertyDescriptor, PropertyKey},
 };
 
@@ -57,6 +58,11 @@ pub(crate) fn log_value_to(
             } else if v.downcast_ref::<NativeWeakSet>().is_some() {
                 f.write_str("WeakSet { <items unknown> }")
             } else if v.is::<Error>() {
+                // The name or the message of an error can be the error itself.
+                let limiter = RecursionLimiter::new(v.as_ref());
+                if limiter.live {
+                    return f.write_str("[Cycle]");
+                }
                 let name: std::borrow::Cow<'static, str> = v
                     .get_property(&js_string!("name").into())
                     .as_ref()
@@ -100,6 +106,11 @@ pub(crate) fn log_value_to(
                 }
                 Ok(())
             } else if let Some(promise) = v.downcast_ref::<Promise>() {
+                // What a promise is settled with can lead back to the promise.
+                let limiter = RecursionLimiter::new(v.as_ref());
+                if limiter.live {
+                    return f.write_str("[Cycle]");
+                }
                 f.write_str("Promise { ")?;
                 match promise.state() {
                     PromiseState::Pending => f.write_str("<pending>")?,

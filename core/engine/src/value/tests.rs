@@ -3,7 +3,7 @@ use indoc::indoc;
 
 use super::*;
 use crate::object::internal_methods::InternalMethodPropertyContext;
-use crate::{TestAction, js_string, run_test_actions};
+use crate::{Source, TestAction, js_string, run_test_actions};
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -392,6 +392,33 @@ fn display_array_string() {
     run_test_actions([TestAction::assert_with_op("[\"Hello\"]", |v, _| {
         v.display().to_string() == "[ \"Hello\" ]"
     })]);
+}
+
+#[test]
+fn display_objects_that_lead_back_to_themselves() {
+    for (source, cycle) in [
+        ("var x = new Error('x'); x.message = x;", true),
+        (
+            "var x = new Error('x'), y = new TypeError('y'); x.message = y; y.name = x;",
+            true,
+        ),
+        (
+            "var x = Promise.resolve([]); x.then(all => all.push(x));",
+            true,
+        ),
+        (
+            "var e = new Error('x'), x = Promise.reject(e); e.message = x;",
+            true,
+        ),
+        ("var e = new Error('x'), x = [e, e, new Error(e)];", false),
+    ] {
+        let context = &mut Context::default();
+        context.eval(Source::from_bytes(source)).expect(source);
+        context.run_jobs().expect(source);
+        let x = context.eval(Source::from_bytes("x")).expect(source);
+        let text = x.display().to_string();
+        assert_eq!(text.contains("[Cycle]"), cycle, "{source}: {text}");
+    }
 }
 
 #[test]
